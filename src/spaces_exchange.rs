@@ -152,9 +152,48 @@ fn import(db: &mut Connection, current: i64, data: &[u8], path: &Path) -> Exchan
     Ok(imported)
 }
 
+fn preset_gradient(colour: i64) -> Value {
+    let preset = usize::try_from(colour)
+        .ok()
+        .and_then(|index| index.checked_sub(spaces::COLOURS.len()))
+        .and_then(|index| spaces::GRADIENTS.get(index));
+    let Some((name, samples)) = preset else {
+        return Value::Null;
+    };
+    let mut colours = vec![format!("#{:06X}", samples[0])];
+    if *name == "Dusk" {
+        colours.push("#CE7CC8".into());
+    }
+    colours.push(format!("#{:06X}", samples[samples.len() - 1]));
+    json!({"colours":colours,"angle":135,"grain":false})
+}
+
 fn export(db: &Connection, slot: i64) -> Exchange<Value> {
+    let mut slots = closed_window::open_slots(db);
+    slots.sort_unstable_by_key(|id| (*id != slot, *id));
     let tx = db.unchecked_transaction()?;
     tx.execute_batch(SCHEMA)?;
+    let mut live = BTreeMap::new();
+    for &id in &slots {
+        let state: Option<String> = tx
+            .query_row("SELECT state FROM session WHERE id=?", [id], |r| r.get(0))
+            .optional()?;
+        if let Some(state) = state {
+            let state: Value = serde_json::from_str(&state)?;
+            if let Some(space) = state["space"].as_i64().filter(|_| state["tabs"].is_array()) {
+                live.entry(space).or_insert(state);
+            }
+        }
+    }
+    for id in slots {
+        let mut stmt = tx.prepare("SELECT space,deck FROM window_decks WHERE window=?")?;
+        let mut rows = stmt.query([id])?;
+        while let Some(row) = rows.next()? {
+            if let std::collections::btree_map::Entry::Vacant(entry) = live.entry(row.get(0)?) {
+                entry.insert(serde_json::from_str(&row.get::<_, String>(1)?)?);
+            }
+        }
+    }
     let exported: String =
         tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now')", [], |r| {
             r.get(0)
@@ -174,7 +213,10 @@ fn export(db: &Connection, slot: i64) -> Exchange<Value> {
             let mut rows = stmt.query([slot, pid])?;
             while let Some(row) = rows.next()? {
                 let sid: i64 = row.get(0)?;
-                let deck: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+                let deck: Value = match live.remove(&sid) {
+                    Some(deck) => deck,
+                    None => serde_json::from_str(&row.get::<_, String>(2)?)?,
+                };
                 let colour: i64 = row.get(3)?;
                 let extras: Value = serde_json::from_str(&row.get::<_, String>(4)?)?;
                 let entries = deck["tabs"]
@@ -192,14 +234,12 @@ fn export(db: &Connection, slot: i64) -> Exchange<Value> {
                         continue;
                     }
                     let attr: Value = serde_json::from_str(&p.get::<_, String>(2)?)?;
-                    let title = attr["title"]
-                        .as_str()
-                        .or_else(|| {
-                            entries
-                                .iter()
-                                .find(|t| t["pin_id"] == id)
-                                .and_then(|t| t["title"].as_str())
-                        })
+                    let tab = entries.iter().find(|t| t["pin_id"] == id);
+                    let title = tab
+                        .filter(|t| t["named"] == true)
+                        .and_then(|t| t["title"].as_str())
+                        .or_else(|| attr["title"].as_str())
+                        .or_else(|| tab.and_then(|t| t["title"].as_str()))
                         .unwrap_or(&url);
                     let pin = json!({"title":title,"url":url,"listed":attr["listed"].as_bool().unwrap_or(false),"folder":attr["folder"]});
                     if attr["shared"] == true {
@@ -233,10 +273,10 @@ fn export(db: &Connection, slot: i64) -> Exchange<Value> {
                         json!({"title":t["title"].as_str().unwrap_or(url),"url":url,"group":group}),
                     );
                 }
-                let gradient = if extras["colour"] == colour {
+                let gradient = if extras["colour"] == colour && !extras["gradient"].is_null() {
                     extras["gradient"].clone()
                 } else {
-                    Value::Null
+                    preset_gradient(colour)
                 };
                 spaces.push(json!({"name":row.get::<_,String>(1)?,"colour":colour,"icon":extras["icon"],"gradient":gradient,
                     "folders":extras["folders"].as_array().cloned().unwrap_or_default(),"pins":pins,"tabs":tabs,"groups":groups}));
@@ -250,13 +290,18 @@ fn export(db: &Connection, slot: i64) -> Exchange<Value> {
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|p| shared_candidates.iter().all(|pins| pins.contains(p)))
+                .filter(|p| {
+                    shared_candidates
+                        .iter()
+                        .all(|pins| pins.iter().any(|pin| pin["url"] == p["url"]))
+                })
                 .collect::<Vec<_>>();
             for (space, candidates) in spaces.iter_mut().zip(shared_candidates) {
-                space["pins"]
-                    .as_array_mut()
-                    .unwrap()
-                    .extend(candidates.into_iter().filter(|p| !common.contains(p)));
+                space["pins"].as_array_mut().unwrap().extend(
+                    candidates
+                        .into_iter()
+                        .filter(|p| !common.iter().any(|pin| pin["url"] == p["url"])),
+                );
             }
             profiles.push(json!({"name":name,"spaces":spaces,"everySpace":common}));
         }
@@ -389,7 +434,8 @@ mod tests {
     fn round_trip_keeps_profiles_shared_pins_nested_folders_groups_and_tab_order() {
         let mut db = library::open(true).unwrap();
         let pin = json!({"title":"Calendar","url":"https://calendar.example/","listed":false});
-        let folders = json!([{"id":"f","name":"Research"},{"id":"f2","parent":"f","name":"Inner"}]);
+        let folders = json!([{"id":"f","name":"Research"},{"id":"f2","parent":"f","name":"Inner",
+            "feed":"https://news.example/feed","items":[{"title":"News & more","url":"https://news.example/post"}]}]);
         let gradient = json!({"colours":["#101010","#ABCDEF"],"angle":45.,"grain":true});
         let first = json!({"name":"Lab","colour":2,"icon":"briefcase","gradient":gradient,"pins":[{"title":"Manual","url":"https://manual.example/","listed":true,"folder":"f2"}],"folders":folders,
             "tabs":[{"title":"One","url":"https://one.example/","group":"g"},{"title":"Two","url":"https://two.example/"}],
@@ -424,6 +470,15 @@ mod tests {
         assert_eq!(s["tabs"][0]["group"], s["groups"][0]["id"]);
         assert_eq!(s["groups"][0]["name"], "Reading");
         assert_eq!(s["tabs"][1]["title"], "Two");
+        let html = bookmarks_html::spaces(&bundle);
+        let nested = html
+            .split_once("<H3>Inner</H3>")
+            .unwrap()
+            .1
+            .split_once("</DL>")
+            .unwrap()
+            .0;
+        assert!(nested.contains("https://news.example/post\">News &amp; more</A>"));
         let mut again = library::open(true).unwrap();
         import(
             &mut again,
@@ -432,6 +487,73 @@ mod tests {
             Path::new("spaces.json"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn export_uses_live_and_parked_decks_from_open_windows_and_serializes_preset_stops() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "silune-export-{}-{}",
+            std::process::id(),
+            closed_window::stamp()
+        ));
+        let webview = root.join("WebView2");
+        std::fs::create_dir_all(&webview).unwrap();
+        let path = root.join("library.sqlite");
+        let memory = library::open(true).unwrap();
+        memory
+            .execute("VACUUM INTO ?", [path.to_str().unwrap()])
+            .unwrap();
+        let db = Connection::open(&path).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .open(webview.join("window-2.lock"))
+            .unwrap();
+        let deck = |url: &str| json!({"tabs":[{"url":url}]}).to_string();
+        db.execute(
+            "UPDATE spaces SET deck=? WHERE id=1",
+            [deck("https://stored.example/")],
+        )
+        .unwrap();
+        db.execute("INSERT INTO spaces VALUES(2,1,'Work',NULL)", [])
+            .unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO space_colours VALUES(2,?)",
+            [spaces::COLOURS.len() as i64 + 3],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO window_decks VALUES(2,1,?)",
+            [deck("https://parked.example/")],
+        )
+        .unwrap();
+        let live = json!({"space":2,"tabs":[{"url":"https://live.example/"}]});
+        db.execute(
+            "INSERT OR REPLACE INTO session VALUES(2,?)",
+            [live.to_string()],
+        )
+        .unwrap();
+        let bundle = export(&db, 1).unwrap();
+        let spaces = &bundle["profiles"][0]["spaces"];
+        assert_eq!(spaces[0]["tabs"][0]["url"], "https://parked.example/");
+        assert_eq!(spaces[1]["tabs"][0]["url"], "https://live.example/");
+        assert_eq!(
+            spaces[1]["gradient"],
+            json!({"colours":["#8696F5","#CE7CC8","#E0843E"],"angle":135,"grain":false})
+        );
+        drop(lock);
+        let closed = export(&db, 1).unwrap();
+        assert_eq!(
+            closed["profiles"][0]["spaces"][0]["tabs"][0]["url"],
+            "https://stored.example/"
+        );
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(webview.join("window-2.lock")).unwrap();
+        std::fs::remove_dir(webview).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]

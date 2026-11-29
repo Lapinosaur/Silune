@@ -22,6 +22,12 @@ pub fn open(test: bool) -> rusqlite::Result<Connection> {
         std::fs::create_dir_all(&dir).map_err(|_| rusqlite::Error::InvalidPath(dir.clone()))?;
         Connection::open(dir.join("library.sqlite"))?
     };
+    // Versions before the master switch always exposed Spaces. Keep their existing setting.
+    let previously_had_spaces: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='spaces')",
+        [],
+        |row| row.get(0),
+    )?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS sync_generation(id INTEGER PRIMARY KEY,generation TEXT NOT NULL); CREATE TABLE IF NOT EXISTS bookmark_sync_config(id INTEGER PRIMARY KEY,folder TEXT NOT NULL,device TEXT NOT NULL); CREATE TABLE IF NOT EXISTS bookmark_sync_cache(folder TEXT PRIMARY KEY,ledger TEXT NOT NULL)")?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS desktop_settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL)",
@@ -55,6 +61,10 @@ pub fn open(test: bool) -> rusqlite::Result<Connection> {
     db.execute_batch(crate::twin_history::SCHEMA)?;
     db.execute_batch(crate::twin_rows::SCHEMA)?;
     db.execute_batch(crate::workspace_settings::SCHEMA)?;
+    db.execute(
+        "INSERT OR IGNORE INTO workspace_settings(key,value) VALUES('spaces',?)",
+        [previously_had_spaces],
+    )?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS link_choices(site TEXT UNIQUE NOT NULL, space INTEGER NOT NULL);
         CREATE TRIGGER IF NOT EXISTS forget_link_space AFTER DELETE ON spaces BEGIN
         DELETE FROM link_choices WHERE space=OLD.id; DELETE FROM space_routes WHERE space=OLD.id; END")?;
@@ -67,6 +77,7 @@ pub fn open(test: bool) -> rusqlite::Result<Connection> {
         CREATE TRIGGER IF NOT EXISTS removed_library_entry AFTER DELETE ON entries BEGIN UPDATE library_revision SET revision=revision+1 WHERE id=1; END;")?;
     crate::site_access::migrate(&db)?;
     crate::home_folder::migrate(&db)?;
+    db.execute_batch(crate::local_places::SCHEMA)?;
     Ok(db)
 }
 pub fn save(
@@ -77,6 +88,15 @@ pub fn save(
     title: &str,
 ) -> rusqlite::Result<()> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Ok(());
+    }
+    if kind == HIST {
+        // Keep recent-history ordering, including when this page already has a visit counter.
+        db.execute(
+            "INSERT INTO entries(kind,url,title) VALUES(?1,?2,?3) ON CONFLICT(kind,url)
+             DO UPDATE SET title=excluded.title,rowid=excluded.rowid",
+            params![namespace(profile, kind), url, title],
+        )?;
         return Ok(());
     }
     db.execute(
@@ -115,29 +135,7 @@ pub fn complete(
     profile: i64,
     text: &str,
 ) -> rusqlite::Result<Option<(String, String)>> {
-    let mut query =
-        db.prepare_cached("SELECT url FROM entries WHERE kind=? ORDER BY rowid DESC LIMIT 256")?;
-    for row in query.query_map([namespace(profile, HIST)], |r| r.get::<_, String>(0))? {
-        let url = row?;
-        let Some((_, address)) = url.split_once("://") else {
-            continue;
-        };
-        for candidate in [
-            url.as_str(),
-            address,
-            address.strip_prefix("www.").unwrap_or(address),
-        ] {
-            if let Some(prefix) = candidate.get(..text.len()) {
-                if candidate.len() > text.len() && prefix.eq_ignore_ascii_case(text) {
-                    return Ok(Some((
-                        format!("{text}{}", &candidate[text.len()..]),
-                        url.clone(),
-                    )));
-                }
-            }
-        }
-    }
-    Ok(None)
+    crate::local_places::complete(db, profile, profile, text)
 }
 pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")

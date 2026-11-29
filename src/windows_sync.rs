@@ -133,18 +133,15 @@ impl App {
         self.sync_download_shelf()?;
         self.sync_folder_config()?;
         self.sync_site_styles()?;
-        let (name, profile) = self
-            .library
-            .query_row(
-                "SELECT s.name,p.name FROM spaces s JOIN profiles p ON s.profile=p.id WHERE s.id=?",
-                [self.spaces.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(spaces::database_error)?;
         self.reload_visual()?;
+        let spaces_were_on = self.workspace.on(workspace_settings::Item::Spaces);
         self.workspace
             .reload(&self.library)
             .map_err(spaces::database_error)?;
+        if spaces_were_on && !self.workspace.on(workspace_settings::Item::Spaces) {
+            self.apply_spaces_mode()?;
+            self.layout();
+        }
         self.sync_pins()?;
         self.refresh_pin_links()?;
         self.load_home_tiles()?;
@@ -155,6 +152,14 @@ impl App {
         if self.load_site_blocking()? {
             self.refresh_site_blocking()?;
         }
+        let (name, profile) = self
+            .library
+            .query_row(
+                "SELECT s.name,p.name FROM spaces s JOIN profiles p ON s.profile=p.id WHERE s.id=?",
+                [self.spaces.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(spaces::database_error)?;
         self.spaces.name = name;
         self.spaces.profile_name = profile;
         self.spaces.colour = self.space_colour(self.spaces.id)?;

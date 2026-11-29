@@ -101,6 +101,12 @@ pub fn spaces(bundle: &Value) -> String {
                 for p in rows.get(id).into_iter().flatten() {
                     link(&mut out, p);
                 }
+                for post in items(f, "items") {
+                    let url = label(post, "url");
+                    if crate::navigation::allowed(url) && url != "about:blank" {
+                        link(&mut out, post);
+                    }
+                }
                 end(&mut out);
             } else if visited.insert(id) {
                 folder(&mut out, label(f, "name"));

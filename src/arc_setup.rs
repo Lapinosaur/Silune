@@ -4,6 +4,7 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
 const PRESET: &[Item] = &[
+    Item::Spaces,
     Item::PinRows,
     Item::Floating,
     Item::FindOpen,
@@ -117,6 +118,7 @@ impl App {
                 1
             })?;
         }
+        self.apply_spaces_mode()?;
         self.refresh_pin_links()?;
         self.save_session().map_err(spaces::database_error)?;
         self.layout();

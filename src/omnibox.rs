@@ -142,7 +142,9 @@ impl App {
     unsafe fn complete_typed_address(&mut self, text: &str) -> Result<()> {
         if !self.predict_history
             || text.trim() != text
-            || text.chars().count() < 2
+            || text.is_empty()
+            || self.private_folder.is_some()
+            || field_text(self.edit) != text
             || text.contains(char::is_whitespace)
         {
             return Ok(());
@@ -159,8 +161,9 @@ impl App {
         if start as usize != length || end != start {
             return Ok(());
         }
-        if let Some((completion, url)) = library::complete(&self.library, self.spaces.store, text)
-            .map_err(spaces::database_error)?
+        if let Some((completion, url)) =
+            local_places::complete(&self.library, self.spaces.store, self.spaces.profile, text)
+                .map_err(spaces::database_error)?
         {
             SetWindowTextW(self.edit, PCWSTR(wide(&completion).as_ptr()))?;
             SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(length)), Some(LPARAM(-1)));

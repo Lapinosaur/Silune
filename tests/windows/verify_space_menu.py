@@ -28,7 +28,7 @@ def run(executable):
                 CREATE TABLE spaces(id INTEGER PRIMARY KEY,profile INTEGER NOT NULL,name TEXT NOT NULL,deck TEXT);
                 INSERT INTO spaces VALUES(1,1,'Home',NULL),(2,1,'Work',NULL);
                 CREATE TABLE workspace_settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL);
-                INSERT INTO workspace_settings VALUES('spaces.buttons',1);
+                INSERT INTO workspace_settings VALUES('spaces',1),('spaces.buttons',1);
             """)
             state = {"space": 1, "side_width": 232, "tabs": [
                 {"url": "aeris://scroll", "group": "Read"}, {"url": "aeris://start", "group": "Write"}

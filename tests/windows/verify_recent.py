@@ -67,7 +67,7 @@ def run(exe):
             db=sqlite3.connect(home/"library.sqlite",timeout=6)
             tabs=[tab("/pin",pinned=True),tab("/keep"),tab("/a",group="Research"),tab("/b",group="Research")]
             with db:
-                db.executescript("CREATE TABLE workspace_settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL);INSERT INTO workspace_settings VALUES('spaces.commandNumbers',1),('tabs.undoReopens',1)")
+                db.executescript("CREATE TABLE workspace_settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL);INSERT INTO workspace_settings VALUES('spaces',1),('spaces.commandNumbers',1),('tabs.undoReopens',1)")
                 db.executescript("CREATE TABLE recently_closed_windows(id INTEGER PRIMARY KEY,slot INTEGER NOT NULL,profile INTEGER NOT NULL,space INTEGER NOT NULL,closed INTEGER NOT NULL,state TEXT NOT NULL,claimed INTEGER NOT NULL DEFAULT 0); INSERT INTO recently_closed_windows VALUES(100,2,1,1,1,'{}',0)")
                 db.execute("CREATE TABLE session(id INTEGER PRIMARY KEY,state TEXT NOT NULL)")
                 for slot,rows,active,split in [(1,tabs,2,[2,3]),(2,[tab("/window-a"),tab("/window-b")],1,[0,1])]:

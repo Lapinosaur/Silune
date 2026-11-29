@@ -256,19 +256,7 @@ impl App {
             && self.switcher.is_none()
     }
     fn matching_place_urls(&self, text: &str) -> Result<Vec<String>> {
-        let mut stmt=self.library.prepare_cached("SELECT url FROM entries WHERE kind IN(?1,?2) AND (instr(lower(title),lower(?3)) OR instr(lower(url),lower(?3))) GROUP BY url ORDER BY min(CASE WHEN lower(title)=lower(?3) THEN 0 WHEN instr(lower(title),lower(?3))=1 THEN 1 ELSE 2 END),max(rowid) DESC LIMIT 5").map_err(spaces::database_error)?;
-        let found = stmt
-            .query_map(
-                rusqlite::params![
-                    library::namespace(self.spaces.store, library::HIST),
-                    library::namespace(self.spaces.profile, library::BOOK),
-                    text
-                ],
-                |r| r.get(0),
-            )
-            .map_err(spaces::database_error)?;
-        found
-            .collect::<rusqlite::Result<Vec<String>>>()
+        local_places::matches(&self.library, self.spaces.store, self.spaces.profile, text)
             .map_err(spaces::database_error)
     }
     pub(crate) unsafe fn show_matching_places(&mut self, text: &str) -> Result<bool> {
@@ -321,7 +309,13 @@ impl App {
                 .push(format!("{} — {kind}", tab.title));
         }
         if self.private_folder.is_none() {
-            let places = self.matching_place_urls(text)?;
+            let places = local_places::tab_picker_matches(
+                &self.library,
+                self.spaces.store,
+                self.spaces.profile,
+                text,
+            )
+            .map_err(spaces::database_error)?;
             self.suggestions.rows.extend(
                 places
                     .into_iter()

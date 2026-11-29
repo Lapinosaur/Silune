@@ -909,7 +909,10 @@ impl App {
             ("Open in side panel", true),
             ("Add to new tabs", self.private_folder.is_none() && site),
             ("Tab group…", true),
-            ("Move to space…", true),
+            (
+                "Move to space…",
+                self.workspace.on(workspace_settings::Item::Spaces),
+            ),
             (
                 "Pinned row and folder…",
                 self.workspace.on(workspace_settings::Item::PinRows),
@@ -1314,21 +1317,22 @@ impl App {
         } else {
             0.07
         };
-        if let Some((_, tint)) = spaces::COLOURS.get(self.spaces.colour) {
-            if glass || self.spaces.colour != 0 {
+        let space_colour = if self.workspace.on(workspace_settings::Item::Spaces) {
+            self.spaces.colour
+        } else {
+            0
+        };
+        if let Some((_, tint)) = spaces::COLOURS.get(space_colour) {
+            if glass || space_colour != 0 {
                 g.panel(
                     room,
                     0.,
-                    if self.spaces.colour == 0 {
-                        frame
-                    } else {
-                        *tint
-                    },
+                    if space_colour == 0 { frame } else { *tint },
                     intensity,
                 );
             }
         } else {
-            let (_, stops) = &spaces::GRADIENTS[self.spaces.colour - spaces::COLOURS.len()];
+            let (_, stops) = &spaces::GRADIENTS[space_colour - spaces::COLOURS.len()];
             g.wash(room, stops, 135., intensity, 0.)?;
         }
         if glass {

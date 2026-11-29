@@ -12,31 +12,38 @@ pub(crate) fn stamp() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |t| t.as_micros() as i64)
 }
-fn other_window(db: &rusqlite::Connection, slot: i64) -> bool {
+pub(crate) fn open_slots(db: &rusqlite::Connection) -> Vec<i64> {
     let Some(dir) = db
         .path()
         .and_then(|p| Path::new(p).parent())
         .map(|p| p.join("WebView2"))
     else {
-        return false;
+        return Vec::new();
     };
     let Ok(items) = fs::read_dir(dir) else {
-        return false;
+        return Vec::new();
     };
-    items.flatten().any(|entry| {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let id = name
-            .strip_prefix("window-")
-            .and_then(|s| s.strip_suffix(".lock"))
-            .and_then(|s| s.parse::<i64>().ok());
-        id.is_some_and(|id| id != slot)
-            && OpenOptions::new()
+    items
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let id = name
+                .strip_prefix("window-")
+                .and_then(|s| s.strip_suffix(".lock"))
+                .and_then(|s| s.parse::<i64>().ok());
+            let id = id?;
+            OpenOptions::new()
                 .write(true)
                 .share_mode(0)
                 .open(entry.path())
                 .is_err_and(|e| e.raw_os_error() == Some(32))
-    })
+                .then_some(id)
+        })
+        .collect()
+}
+fn other_window(db: &rusqlite::Connection, slot: i64) -> bool {
+    open_slots(db).into_iter().any(|id| id != slot)
 }
 #[derive(Default)]
 pub(crate) struct State {

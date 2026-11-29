@@ -252,6 +252,7 @@ impl Page {
             ],
             Page::Spaces => &[
                 Previews,
+                Workspace(W::Spaces),
                 Space,
                 Profile,
                 SpaceColour,
@@ -488,7 +489,7 @@ impl Setting {
             Self::Mirror => "Same tabs in every window",
             Self::TabSymbols => "Tab symbols",
             Self::Previews => "Preview pins on hover",
-            Self::Space => "Space",
+            Self::Space => "Manage spaces",
             Self::Profile => "Profile",
             Self::SpaceColour => "Space colour",
             Self::Shield => "Block ads and trackers",
@@ -674,6 +675,7 @@ impl Setting {
         match self {
             Self::GlassStyle | Self::Transparency | Self::Grain => app.preferences.material != 2,
             Self::LiquidTabs => !app.icon_column(),
+            Self::Space | Self::SpaceColour => app.workspace.on(workspace_settings::Item::Spaces),
             Self::Vault | Self::VaultAuth => {
                 app.private_folder.is_none() && app.vault_pending.is_none()
             }

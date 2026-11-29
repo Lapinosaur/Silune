@@ -82,7 +82,7 @@ try:
         CREATE TABLE spaces(id INTEGER PRIMARY KEY,profile INTEGER NOT NULL,name TEXT NOT NULL,deck TEXT);
         INSERT INTO spaces VALUES(1,1,'Home',NULL);
         """)
-        pairs={"quit.confirm":1,"tabs.newPlace":1,"tabs.keepWindow":1,"tabs.closeGoesBack":1,
+        pairs={"spaces":1,"quit.confirm":1,"tabs.newPlace":1,"tabs.keepWindow":1,"tabs.closeGoesBack":1,
                "tabs.switcherLeavesOutPins":1,"spaces.commandNumbers":1,"pins.commandNewTab":1,"tabs.undoReopens":1}
         db.executemany("INSERT INTO workspace_settings VALUES(?,?)",pairs.items())
         initial={"tabs":[{"url":base+"pin","pinned":True}]+[{"url":base+x} for x in ["one","two","three"]],"active":1}
@@ -106,7 +106,7 @@ try:
             modified(hwnd,lambda:user.PostMessageW(hwnd,0x100,0xbc,1),lambda:user.IsWindowVisible(user.GetDlgItem(hwnd,380)))
             for operation in ["export-json","import-json","export-html","import-html","import-arc"]:
                 control={"export-json":"ExportSpaces","import-json":"ImportSpaces","export-html":"ExportHtml","import-html":"ImportHtml","import-arc":"ImportSpaces"}[operation]
-                source=Path(sys.argv[1]).resolve().parent/'source/src/setting_controls.rs'
+                source=Path(__file__).resolve().parents[2]/'src/setting_controls.rs'
                 general=source.read_text(encoding='utf8').split('Page::General => &[',1)[1].split('],',1)[0]
                 rows=[line.strip().rstrip(',') for line in general.splitlines() if line.strip()]
                 row=rows.index(f'Workspace(W::{control})')

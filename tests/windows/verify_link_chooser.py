@@ -35,7 +35,7 @@ def run(exe):
             db = sqlite3.connect(data / "library.sqlite", timeout=6)
             db.executescript("""
                 CREATE TABLE workspace_settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL);
-                INSERT INTO workspace_settings VALUES('spaces.links',1),('links.ask',1);
+                INSERT INTO workspace_settings VALUES('spaces',1),('spaces.links',1),('links.ask',1);
                 CREATE TABLE profiles(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
                 INSERT INTO profiles VALUES(1,'Personal'),(2,'Office');
                 CREATE TABLE spaces(id INTEGER PRIMARY KEY,profile INTEGER NOT NULL,name TEXT NOT NULL,deck TEXT);

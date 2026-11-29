@@ -629,6 +629,7 @@ impl App {
                     && self.top_door(24).is_none()
             }
             3 => self.visual.on(Item::Bookmarks) && self.top_door(3).is_none(),
+            7 => self.workspace.on(workspace_settings::Item::Spaces),
             27 => self.visual.on(Item::Profile) && self.workspace.shelves.several_profiles,
             _ => true,
         })

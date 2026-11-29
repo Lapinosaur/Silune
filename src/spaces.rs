@@ -403,6 +403,9 @@ impl App {
         Ok(())
     }
     pub(crate) unsafe fn space_menu(&mut self, x: f32, y: f32, profiles: bool) -> Result<()> {
+        if !profiles && !self.workspace.on(workspace_settings::Item::Spaces) {
+            return Ok(());
+        }
         let sql = if profiles {
             "SELECT COALESCE((SELECT s.id FROM spaces s JOIN recent_space r ON s.id=r.space AND s.profile=r.profile WHERE r.profile=p.id),(SELECT MIN(id) FROM spaces WHERE profile=p.id)),p.name FROM profiles p ORDER BY p.id"
         } else {
@@ -631,7 +634,28 @@ impl App {
         Ok(())
     }
 
+    pub(crate) unsafe fn apply_spaces_mode(&mut self) -> Result<()> {
+        if self.workspace.on(workspace_settings::Item::Spaces) || self.tabs.is_empty() {
+            return Ok(());
+        }
+        let settings = self.settings_open.then_some(self.settings_page);
+        self.switch_space(self.spaces.id)?;
+        if let Some(page) = settings.filter(|_| !self.settings_open) {
+            self.open_settings_page(page)?;
+        }
+        if !self.spaces.parked.is_empty() {
+            self.save_session().map_err(database_error)?;
+            self.spaces.parked.clear();
+        }
+        Ok(())
+    }
+
     pub(crate) unsafe fn switch_space(&mut self, id: i64) -> Result<()> {
+        let id = if self.workspace.on(workspace_settings::Item::Spaces) {
+            id
+        } else {
+            self.library.query_row("SELECT MIN(id) FROM spaces WHERE profile=(SELECT profile FROM spaces WHERE id=?)", [id], |row|row.get(0)).map_err(database_error)?
+        };
         if self.spaces.id == id {
             return Ok(());
         }

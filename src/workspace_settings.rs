@@ -42,6 +42,7 @@ pub enum Item {
     UndoClose,
     SwipeClose,
     OneWindow,
+    Spaces,
     ArcSetup,
     ImportHtml,
     ExportHtml,
@@ -88,6 +89,7 @@ const ITEMS: &[Item] = &[
     Item::UndoClose,
     Item::SwipeClose,
     Item::OneWindow,
+    Item::Spaces,
 ];
 const PLACES: [&str; 3] = ["Beside this tab", "At the beginning", "At the end"];
 pub const SCHEMA: &str =
@@ -139,6 +141,7 @@ impl Item {
             Self::SpaceButtons => "spaces.buttons",
             Self::ArcSetup => "arc.setup",
             Self::OneWindow => "profiles.oneWindow",
+            Self::Spaces => "spaces",
             Self::UndoClose => "tabs.undoReopens",
             Self::SwipeClose => "tabs.swipeBackCloses",
             Self::CycleKeys => "switcher.keys",
@@ -193,6 +196,7 @@ impl Item {
             Self::SpaceButtons => "One button per space",
             Self::ArcSetup => "Set up like Arc",
             Self::OneWindow => "Profiles in one window",
+            Self::Spaces => "Spaces",
             Self::UndoClose => "Ctrl+Z reopens the last closed tab",
             Self::SwipeClose => "Swipe back closes a tab opened by a link",
             Self::CycleKeys => "Keys in the tab switcher",
@@ -257,6 +261,17 @@ impl Item {
         }
     }
     pub fn enabled(self, app: &App) -> bool {
+        if matches!(
+            self,
+            Self::SpaceButtons
+                | Self::SpaceNumbers
+                | Self::AskSpace
+                | Self::Routes
+                | Self::EditRoutes
+        ) && !app.workspace.on(Self::Spaces)
+        {
+            return false;
+        }
         if self == Self::FindOpen {
             return app.workspace.on(Self::Floating);
         }
@@ -298,6 +313,10 @@ impl Item {
         app.workspace
             .advance(self, &app.library)
             .map_err(spaces::database_error)?;
+        if self == Self::Spaces {
+            app.apply_spaces_mode()?;
+            app.layout();
+        }
         if self == Self::Shapes {
             for tab in app.pages() {
                 app.arm_shape_undo(tab)?;
@@ -316,7 +335,12 @@ impl State {
         self.values[item as usize] as usize
     }
     pub fn on(&self, item: Item) -> bool {
-        self.values[item as usize] != 0
+        let depends_on_spaces = matches!(
+            item,
+            Item::SpaceButtons | Item::SpaceNumbers | Item::AskSpace | Item::Routes
+        );
+        (!depends_on_spaces || self.values[Item::Spaces as usize] != 0)
+            && self.values[item as usize] != 0
     }
     pub fn reload(&mut self, db: &Connection) -> rusqlite::Result<()> {
         let mut values = [0; ITEMS.len()];
@@ -442,7 +466,12 @@ impl App {
         index: usize,
         space_modifier: bool,
     ) -> Result<()> {
-        if space_modifier != self.workspace.on(Item::SpaceNumbers) {
+        if space_modifier && !self.workspace.on(Item::Spaces) {
+            return Ok(());
+        }
+        if self.workspace.on(Item::Spaces)
+            && space_modifier != self.workspace.on(Item::SpaceNumbers)
+        {
             self.numbered_space(index)
         } else {
             if self.workspace.on(Item::NumberBack)
@@ -553,6 +582,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spaces_switch_retains_subordinate_preferences() {
+        let db = library::open(true).unwrap();
+        let mut state = State::default();
+        state.reload(&db).unwrap();
+        assert!(!state.on(Item::Spaces));
+        for item in [
+            Item::Spaces,
+            Item::Routes,
+            Item::AskSpace,
+            Item::SpaceNumbers,
+            Item::SpaceButtons,
+        ] {
+            state.advance(item, &db).unwrap();
+            assert!(state.on(item));
+        }
+        state.advance(Item::Spaces, &db).unwrap();
+        let mut other = State::default();
+        other.reload(&db).unwrap();
+        for item in [
+            Item::Routes,
+            Item::AskSpace,
+            Item::SpaceNumbers,
+            Item::SpaceButtons,
+        ] {
+            assert!(!other.on(item));
+            assert_eq!(other.number(item), 1);
+        }
+        other.advance(Item::Spaces, &db).unwrap();
+        assert!(other.on(Item::SpaceButtons) && other.on(Item::Routes));
+    }
+    #[test]
     fn frozen_order_limits_to_ten_and_prioritizes_all_unvisited_background_links() {
         let db = library::open(true).unwrap();
         let mut state = State::default();
@@ -617,6 +677,7 @@ mod tests {
         tabs.remove(1);
         assert_eq!(tabs[first.previous(&tabs).unwrap()].id, 3);
         for item in [
+            Item::Spaces,
             Item::ConfirmQuit,
             Item::KeepWindow,
             Item::CloseGoesBack,

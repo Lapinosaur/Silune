@@ -58,6 +58,7 @@ mod language_packs;
 mod launcher_keys;
 mod library;
 mod link_chooser;
+mod local_places;
 mod navigation;
 mod omnibox;
 mod omnibox_veil;
@@ -147,6 +148,7 @@ thread_local! {
     static APP:RefCell<Option<App>>=const {RefCell::new(None)};
     static DEFERRED_WAKE:Cell<bool>=const {Cell::new(false)};
     static EVENTS:RefCell<VecDeque<Event>>=const {RefCell::new(VecDeque::new())};
+    static EDIT_COMPOSITION_START: RefCell<Option<String>> = const { RefCell::new(None) };
     static EDIT_PROC:RefCell<WNDPROC>=const {RefCell::new(None)};
 }
 enum Action {
@@ -586,6 +588,15 @@ impl App {
             };
         let library = library::open(smoke.is_some() || private_folder.is_some())
             .map_err(spaces::database_error)?;
+        if smoke.is_some() {
+            // The native interaction suite exercises multi-Space layouts.
+            library
+                .execute(
+                    "UPDATE workspace_settings SET value=1 WHERE key='spaces'",
+                    [],
+                )
+                .map_err(spaces::database_error)?;
+        }
         let mut workspace = workspace_settings::State::default();
         workspace.reload(&library).map_err(spaces::database_error)?;
         let update_state = package_updates::State::new(&library);
@@ -2426,13 +2437,30 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     {
         emit(parent, Event::Action(Action::HideEdit));
     }
+    if msg == WM_IME_STARTCOMPOSITION {
+        EDIT_COMPOSITION_START.with(|start| start.replace(Some(omnibox::field_text(hwnd))));
+    }
     let result = EDIT_PROC.with(|p| CallWindowProcW(*p.borrow(), hwnd, msg, w, l));
-    if matches!(msg, WM_CHAR | WM_PASTE | WM_CUT | WM_CLEAR | WM_UNDO)
-        || (msg == WM_KEYUP && w.0 == VK_DELETE.0 as usize)
+    let committed = msg == WM_IME_ENDCOMPOSITION
+        && EDIT_COMPOSITION_START.with(|start| {
+            start
+                .take()
+                .is_some_and(|text| text != omnibox::field_text(hwnd))
+        });
+    if msg == WM_KILLFOCUS {
+        EDIT_COMPOSITION_START.with(RefCell::take);
+    }
+    if EDIT_COMPOSITION_START.with(|state| state.borrow().is_none())
+        && (committed
+            || matches!(msg, WM_CHAR | WM_PASTE | WM_CUT | WM_CLEAR | WM_UNDO)
+            || (msg == WM_KEYUP && w.0 == VK_DELETE.0 as usize))
     {
         emit(
             parent,
-            Event::FieldChanged(msg == WM_CHAR && w.0 >= 32, omnibox::field_text(hwnd)),
+            Event::FieldChanged(
+                committed || msg == WM_CHAR && w.0 >= 32,
+                omnibox::field_text(hwnd),
+            ),
         );
     }
     result

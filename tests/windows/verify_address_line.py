@@ -102,7 +102,7 @@ def run(exe, base, *, home=False):
                 wait(lambda: value(edit) == base + "/front", "restored active page")
             put(edit, "coastal field")
             lst = wait(lambda: first("ListBox"), "inline local bookmark suggestions")
-            assert rows(lst) == [base + "/bookmark"], rows(lst)
+            assert rows(lst) == [base + "/bookmark", base + "/atlas"], rows(lst)
             assert user.SendMessageW(lst, 0x188, 0, 0) == -1
             scale = user.GetDpiForWindow(hwnd) / 96
             def aligned():

@@ -231,6 +231,7 @@ impl App {
         self.spaces.profile_name = profile_name;
         self.shield.set(state["shield"].as_bool().unwrap_or(true));
         self.restore_deck(&state)?;
+        self.apply_spaces_mode()?;
         Ok(true)
     }
     pub(crate) unsafe fn restore_deck(&mut self, state: &Value) -> Result<()> {
