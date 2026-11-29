@@ -1,0 +1,25 @@
+#include "silune-version.h"
+
+1 VERSIONINFO
+FILEVERSION SILUNE_VERSION
+PRODUCTVERSION SILUNE_VERSION
+FILEOS 0x40004L
+FILETYPE 1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Silune web browser"
+            VALUE "FileVersion", SILUNE_VERSION_TEXT
+            VALUE "InternalName", "Silune"
+            VALUE "OriginalFilename", "Silune.exe"
+            VALUE "ProductName", "Silune"
+            VALUE "ProductVersion", SILUNE_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

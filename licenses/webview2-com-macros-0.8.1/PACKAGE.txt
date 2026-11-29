@@ -1,0 +1,3 @@
+webview2-com-macros 0.8.1
+MIT
+https://github.com/wravery/webview2-rs

@@ -1,0 +1,63 @@
+name: Publish stable release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: publish-stable
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    env:
+      SILUNE_UPDATE_REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify release tooling
+        run: python -m unittest discover -s scripts -p "test_*.py"
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Install TypeScript build tools
+        run: npm ci --no-audit --no-fund
+      - name: Check Rust warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test and build the Windows executable
+        run: ./build.ps1
+      - name: Verify update integrity and recovery
+        shell: pwsh
+        run: |
+          python tests/windows/verify_update_transport.py
+          if ($LASTEXITCODE -ne 0) { throw 'Update download verification failed.' }
+          python tests/windows/verify_portable_updates.py dist/Silune.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Update recovery verification failed.' }
+      - name: Validate release assets and metadata
+        run: ./scripts/verify-release.ps1
+      - name: Scan source history and release binary for secrets
+        run: ./scripts/verify-release-secrets.ps1
+      - name: Publish the verified executable and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: pwsh
+        run: |
+          $tag = python scripts/release_assets.py --tag
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid release version.' }
+          $refs = gh api "repos/$env:GH_REPO/git/matching-refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not inspect release tags.' }
+          if (-not (($refs | ConvertFrom-Json).ref -contains "refs/tags/$tag")) {
+            gh api --method POST "repos/$env:GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$env:GITHUB_SHA" --silent
+            if ($LASTEXITCODE -ne 0) { throw 'Could not tag the tested commit.' }
+          }
+          $target = gh api "repos/$env:GH_REPO/commits/$tag" --jq '.sha'
+          if ($LASTEXITCODE -ne 0 -or $target -ne $env:GITHUB_SHA) { throw 'The release tag must resolve to the tested commit.' }
+          gh release create $tag dist/Silune.exe dist/SHA256SUMS.txt --verify-tag --title "Silune $tag" --notes-file "docs/releases/$tag.md" --draft
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create a new draft. Check for an existing release.' }
+          gh release edit $tag --draft=false --prerelease=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish the draft.' }

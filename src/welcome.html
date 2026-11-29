@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Welcome to Silune</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.55 "Segoe UI",sans-serif}body{margin:0;min-height:100vh;display:grid;place-items:center;background:Canvas;color:CanvasText}main{width:min(32rem,88vw)}h1{font-weight:560;line-height:1.15;font-size:2rem}button{font:inherit;padding:.45rem 1rem;border-radius:.55rem;border:1px solid GrayText;background:ButtonFace;color:ButtonText;cursor:pointer}button:focus-visible{outline:2px solid Highlight;outline-offset:3px}button:hover{border-color:Highlight}footer{margin-top:3rem;display:flex;align-items:center;gap:.6rem}#progress{margin-right:auto;font-variant-numeric:tabular-nums}section[hidden]{display:none}section{animation:appear .18s ease-out}@keyframes appear{from{opacity:0;transform:translateX(8px)}}@media(prefers-reduced-motion:reduce){section{animation:none}}
+</style><main>
+<section><h1>Welcome to Silune</h1><p>Keep everyday sites pinned, organize your tabs in Spaces and open two pages side by side.</p></section>
+<section hidden><h1>Bring your bookmarks</h1><p>Choose an HTML bookmark export to add bookmarks to this profile.</p><button data-action="import">Choose a file…</button></section>
+<section hidden><h1>Where should tabs go?</h1><p>Place your tabs along the top or in a sidebar. You can change this later in Settings.</p><button data-action="horizontal">Across the top</button> <button data-action="vertical">In the sidebar</button></section>
+<section hidden><h1>Open links in Silune</h1><p>Choose Silune in Windows Default Apps to open web links from other apps here.</p><button data-action="default">Open Default Apps…</button></section>
+<section hidden><h1>Stay in touch</h1><p>Choose a mailing list to enter your email, or finish setting up.</p><button data-action="news">Browser news…</button> <button data-action="beta">iPhone beta…</button></section>
+<footer><span id="progress" aria-live="polite"></span><button id="back">Back</button><button id="skip" data-action="finish">Skip</button><button id="next">Continue</button></footer></main>
+<script>PAGE_SCRIPT</script></html>

@@ -1,0 +1,46 @@
+<!doctype html><meta charset=utf-8><title>Call controls fixture</title>
+<button id="open" style="position:fixed;inset:0;z-index:2">Open floating controls</button>
+<div id="slot"><section id="controls"><button id="mute">Mute</button><video muted autoplay playsinline></video></section></div>
+<script>
+const slot=document.querySelector('#slot'), controls=document.querySelector('#controls'), mute=document.querySelector('#mute'), video=document.querySelector('video');
+window.proof={clicks:0,trusted:false,restored:false};
+mute.addEventListener('click',event=>{proof.clicks++;proof.trusted=event.isTrusted;mute.textContent=proof.clicks%2?'Unmute':'Mute'});
+const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d');canvas.width=120;canvas.height=90;
+let frame=0;setInterval(()=>{ctx.fillStyle=frame++%2?'red':'blue';ctx.fillRect(0,0,120,90)},60);
+const stream=canvas.captureStream(15);video.srcObject=stream;
+setTimeout(async()=>{
+    proof.startupActivation=navigator.userActivation.isActive;
+    if(Object.hasOwn(documentPictureInPicture,"requestWindow")){
+        try{const unwanted=await documentPictureInPicture.requestWindow();proof.deniedWithoutGesture=false;unwanted.close();}
+        catch(e){proof.deniedWithoutGesture=e.name==="NotAllowedError";}
+    }
+    await fetch("/fixture-ready");
+},500);
+let child,childDocument;
+function restore(){
+    if(controls.parentNode!==slot){slot.appendChild(controls);proof.restored=true}
+    proof.restoredIdentity=controls===document.getElementById('controls');
+}
+window.documentPictureInPicture.addEventListener('enter',e=>window.entered=e.window);
+document.getElementById('open').onclick=async()=>{
+    proof.activation=navigator.userActivation.isActive;
+    try { child=await documentPictureInPicture.requestWindow({width:320,height:180}); }
+    catch(e) { proof.error=e.name+": "+e.message;return; }
+    proof.apiWindow=documentPictureInPicture.window===child;
+    proof.enterEvent=window.entered===child;
+    proof.gotProxy=!!child;
+    if(!child)return;
+    window.activeChild=child;
+    childDocument=child.document;
+    childDocument.title='Floating synthetic call';
+    childDocument.body.style.margin='0';
+    childDocument.body.appendChild(controls);
+    mute.style.cssText='position:fixed;top:0;left:0;width:150px;height:70px;z-index:2';
+    proof.sameNode=childDocument.querySelector('#mute')===mute;
+    proof.moved=controls.ownerDocument===child.document;
+    proof.sameStream=video.srcObject===stream;
+    child.addEventListener('pagehide',()=>{proof.pagehide=true;restore()},{once:true});
+    const interval=setInterval(()=>{if(child.closed){clearInterval(interval);proof.closed=true;restore()}},60);
+    document.getElementById('open').remove();
+};
+</script>

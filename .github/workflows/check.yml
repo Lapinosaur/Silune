@@ -1,0 +1,36 @@
+name: Check Windows build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      SILUNE_UPDATE_REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify release tooling
+        run: python -m unittest discover -s scripts -p "test_*.py"
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Install TypeScript build tools
+        run: npm ci --no-audit --no-fund
+      - name: Check Rust warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test and build the Windows executable
+        run: ./build.ps1
+      - name: Verify update integrity and recovery
+        shell: pwsh
+        run: |
+          python tests/windows/verify_update_transport.py
+          if ($LASTEXITCODE -ne 0) { throw 'Update download verification failed.' }
+          python tests/windows/verify_portable_updates.py dist/Silune.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Update recovery verification failed.' }
+      - name: Validate release assets and metadata
+        run: ./scripts/verify-release.ps1
