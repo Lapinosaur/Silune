@@ -42,7 +42,27 @@ def run(exe, observe=None):
             def fixture(route):
                 url=route.request.url
                 requested.append(url)
-                if url.endswith(".md"):
+                if url.endswith("/guide.md"):
+                    route.fulfill(content_type="text/markdown", body="""---
+title: "Field guide"
+---
+<Note onclick="window.readerExecuted=true">
+| Species | Status |
+| :--- | ---: |
+| Salt\\|water | ~~old~~ |
+
+- [x] Counted
+- [ ] Pending
+</Note>
+
+[Contact](mailto:editor@example.test)
+
+```text
+| Literal | Fence |
+| --- | --- |
+```
+""")
+                elif url.endswith(".md"):
                     route.fulfill(content_type="text/markdown",body="# Publisher copy\n\n## Section\n\n[Related](more)\n\n- One\n- Two\n\n<script>window.readerExecuted=true</script>")
                 else:
                     html="<link rel='alternate' type='text/markdown' href='/reader.md'>" if url.endswith('/named') else ""
@@ -93,6 +113,23 @@ def run(exe, observe=None):
             page.get_by_role("button",name="Exit reading mode").click()
             assert page.title()=="Source page"
             checks["reader_appearance_and_exit"]=True
+            page.goto("https://style.example.test/guide")
+            command(">Reader")
+            title.wait_for(timeout=12000)
+            assert title.inner_text()=="Field guide"
+            reader=page.locator("dialog[data-aeris-reader]")
+            cells=reader.locator("blockquote table tbody td")
+            assert cells.all_inner_texts()==["Salt|water","old"]
+            assert cells.nth(1).evaluate("el => getComputedStyle(el).textAlign")=="right"
+            assert reader.locator("del").inner_text()=="old"
+            boxes=reader.locator("input[type=checkbox]")
+            assert boxes.count()==2 and boxes.nth(0).is_disabled() and boxes.nth(0).is_checked()
+            assert boxes.nth(1).is_disabled() and not boxes.nth(1).is_checked()
+            assert reader.locator("a").get_attribute("href")=="mailto:editor@example.test"
+            assert "| Literal | Fence |" in reader.locator("pre code").inner_text()
+            assert not page.evaluate("Boolean(window.readerExecuted)")
+            checks["markdown_front_matter_callout_table_tasks_and_safe_links"]=True
+            page.get_by_role("button",name="Exit reading mode").click()
             command(">Edit site style")
             window=wait(style_window,"reopen editor")
             user.SendMessageW(window,0x111,103,0)

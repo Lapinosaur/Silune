@@ -91,6 +91,37 @@ impl Default for Spaces {
         }
     }
 }
+fn move_space(
+    db: &mut rusqlite::Connection,
+    profile: i64,
+    id: i64,
+    right: bool,
+) -> rusqlite::Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut spaces = {
+        let mut query =
+            tx.prepare("SELECT id FROM ordered_spaces WHERE profile=? ORDER BY position,id")?;
+        let rows = query.query_map([profile], |row| row.get::<_, i64>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if let Some(index) = spaces.iter().position(|&space| space == id) {
+        let next = if right {
+            index.checked_add(1)
+        } else {
+            index.checked_sub(1)
+        };
+        if let Some(next) = next.filter(|n| *n < spaces.len()) {
+            spaces.swap(index, next);
+            let mut save =
+                tx.prepare("INSERT OR REPLACE INTO space_positions(space,position) VALUES(?,?)")?;
+            for (position, id) in spaces.into_iter().enumerate() {
+                save.execute(params![id, position])?;
+            }
+        }
+    }
+    tx.commit()
+}
+
 pub fn database_error(e: rusqlite::Error) -> Error {
     Error::new(E_FAIL, e.to_string())
 }
@@ -198,11 +229,20 @@ impl App {
         if matches!(target, NameTarget::StoreExtension) {
             return self.store_package(text);
         }
-        if let NameTarget::SiteAccess(folder) = target {
-            return self.scoped_extension(&folder, text);
-        }
-        if let NameTarget::EditSites(id) = target {
-            return self.update_sites(&id, text);
+        match &target {
+            NameTarget::SiteAccess(folder) | NameTarget::EditSites(folder) => {
+                // Only the access-mode chooser may request all sites or on-click access.
+                let list = site_access::hosts(text)?
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return if matches!(target, NameTarget::SiteAccess(_)) {
+                    self.scoped_extension(folder, &list)
+                } else {
+                    self.update_sites(folder, &list)
+                };
+            }
+            _ => {}
         }
         let name = text.trim();
         if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
@@ -351,7 +391,7 @@ impl App {
         let id = self
             .library
             .query_row(
-                "SELECT id FROM spaces WHERE profile=? ORDER BY id LIMIT 1 OFFSET ?",
+                "SELECT id FROM ordered_spaces WHERE profile=? ORDER BY position,id LIMIT 1 OFFSET ?",
                 params![self.spaces.profile, n],
                 |r| r.get(0),
             )
@@ -366,7 +406,7 @@ impl App {
         let sql = if profiles {
             "SELECT COALESCE((SELECT s.id FROM spaces s JOIN recent_space r ON s.id=r.space AND s.profile=r.profile WHERE r.profile=p.id),(SELECT MIN(id) FROM spaces WHERE profile=p.id)),p.name FROM profiles p ORDER BY p.id"
         } else {
-            "SELECT id,name FROM spaces WHERE profile=? ORDER BY id"
+            "SELECT id,name FROM ordered_spaces WHERE profile=? ORDER BY position,id"
         };
         let mut query = self.library.prepare(sql).map_err(database_error)?;
         let mut rows = if profiles {
@@ -393,32 +433,59 @@ impl App {
         } else {
             ("New space…", "Rename space…", self.spaces.name.as_str())
         };
+        use components::MenuItem;
+        let mut commands = vec![MenuItem::new(create), MenuItem::new(rename)];
+        if !profiles {
+            commands.extend(
+                ["New space with separate sign-ins…", "Colour…", "Icon…"].map(MenuItem::new),
+            );
+            if let Some(index) = items.iter().position(|(id, _)| *id == self.spaces.id) {
+                if index > 0 {
+                    commands.push(MenuItem::new("Move Left"));
+                }
+                if index + 1 < items.len() {
+                    commands.push(MenuItem::new("Move Right"));
+                }
+            }
+            let groups = self
+                .tabs
+                .iter()
+                .filter(|tab| !tab.pinned)
+                .filter_map(|tab| tab.group.as_ref());
+            let mut fold = MenuItem::new("Fold All Groups");
+            let mut unfold = MenuItem::new("Unfold All Groups");
+            fold.enabled = groups
+                .clone()
+                .any(|name| !self.spaces.folded.contains(name));
+            unfold.enabled = groups.clone().any(|name| self.spaces.folded.contains(name));
+            if fold.enabled || unfold.enabled {
+                commands.extend([fold, unfold]);
+            }
+        }
         let options = items
             .iter()
-            .map(|(_, s)| s.as_str())
-            .chain([create, rename])
-            .chain((!profiles).then_some("New space with separate sign-ins…"))
-            .chain((!profiles).then_some("Colour…"))
-            .chain((!profiles).then_some("Icon…"));
-        if let Some(index) = self.choose(x, y, options, current)? {
-            if let Some((id, _)) = items.get(index) {
-                self.open_profile_space(*id)?;
-            } else if index == items.len() {
-                self.ask_name(
-                    if profiles {
-                        NameTarget::Profile
-                    } else {
-                        NameTarget::Space
-                    },
-                    if profiles { "New profile" } else { "New space" },
-                )?;
-            } else if !profiles && index == items.len() + 4 {
-                self.pick_space_icon(x, y)?;
-            } else if !profiles && index == items.len() + 3 {
-                self.pick_colour(x, y)?;
-            } else if index == items.len() + 2 {
-                self.ask_name(NameTarget::IsolatedSpace, "New space")?;
-            } else {
+            .map(|(id, name)| {
+                let mut item = MenuItem::new(name);
+                item.checked = *id == self.spaces.id;
+                item
+            })
+            .chain(commands.iter().copied());
+        let Some(index) = self.choose_items(x, y, options)? else {
+            return Ok(());
+        };
+        if let Some((id, _)) = items.get(index) {
+            return self.open_profile_space(*id);
+        }
+        match commands[index - items.len()].label {
+            cmd if cmd == create => self.ask_name(
+                if profiles {
+                    NameTarget::Profile
+                } else {
+                    NameTarget::Space
+                },
+                if profiles { "New profile" } else { "New space" },
+            )?,
+            cmd if cmd == rename => {
                 let name = current.to_owned();
                 self.ask_name(
                     if profiles {
@@ -429,6 +496,41 @@ impl App {
                     &name,
                 )?;
             }
+            "New space with separate sign-ins…" => {
+                self.ask_name(NameTarget::IsolatedSpace, "New space")?
+            }
+            "Colour…" => self.pick_colour(x, y)?,
+            "Icon…" => self.pick_space_icon(x, y)?,
+            cmd @ ("Move Left" | "Move Right") => {
+                move_space(
+                    &mut self.library,
+                    self.spaces.profile,
+                    self.spaces.id,
+                    cmd == "Move Right",
+                )
+                .map_err(database_error)?;
+                self.workspace
+                    .shelves
+                    .load(&self.library)
+                    .map_err(database_error)?;
+                self.workspace.shelves.space_button_scroll = None;
+                self.invalidate();
+            }
+            cmd @ ("Fold All Groups" | "Unfold All Groups") => {
+                if cmd == "Fold All Groups" {
+                    self.spaces.folded.extend(
+                        self.tabs
+                            .iter()
+                            .filter(|tab| !tab.pinned)
+                            .filter_map(|tab| tab.group.clone()),
+                    );
+                } else {
+                    self.spaces.folded.clear();
+                }
+                self.save_session().map_err(database_error)?;
+                self.invalidate();
+            }
+            _ => unreachable!(),
         }
         Ok(())
     }
@@ -437,7 +539,7 @@ impl App {
         let options = {
             let mut q = self
                 .library
-                .prepare("SELECT id,name FROM spaces WHERE profile=? AND id<>? ORDER BY id")
+                .prepare("SELECT id,name FROM ordered_spaces WHERE profile=? AND id<>? ORDER BY position,id")
                 .map_err(database_error)?;
             let rows = q
                 .query_map(params![self.spaces.profile, self.spaces.id], |r| {
@@ -680,4 +782,36 @@ pub fn look_name(index: usize) -> &'static str {
         .get(index)
         .map(|c| c.0)
         .unwrap_or_else(|| GRADIENTS[index - COLOURS.len()].0)
+}
+
+#[cfg(test)]
+mod ordering_tests {
+    use super::*;
+
+    #[test]
+    fn spaces_move_within_profile_and_new_spaces_append() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE spaces(id INTEGER PRIMARY KEY, profile INTEGER); INSERT INTO spaces VALUES(1,1),(2,2),(3,1),(4,1);").unwrap();
+        db.execute_batch(crate::spaces_exchange::SCHEMA).unwrap();
+        fn order(db: &rusqlite::Connection, profile: i64) -> Vec<i64> {
+            db.prepare("SELECT id FROM ordered_spaces WHERE profile=? ORDER BY position,id")
+                .unwrap()
+                .query_map([profile], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        }
+        assert_eq!(order(&db, 1), [1, 3, 4]);
+        move_space(&mut db, 1, 3, false).unwrap();
+        move_space(&mut db, 1, 3, false).unwrap();
+        assert_eq!(order(&db, 1), [3, 1, 4]);
+        db.execute("INSERT INTO spaces VALUES(5,1)", []).unwrap();
+        move_space(&mut db, 1, 1, true).unwrap();
+        move_space(&mut db, 2, 4, false).unwrap();
+        assert_eq!(order(&db, 1), [3, 4, 1, 5]);
+        assert_eq!(order(&db, 2), [2]);
+        db.execute("DELETE FROM spaces WHERE id=3", []).unwrap();
+        db.execute("INSERT INTO spaces VALUES(3,1)", []).unwrap();
+        assert_eq!(order(&db, 1), [4, 1, 5, 3]);
+    }
 }

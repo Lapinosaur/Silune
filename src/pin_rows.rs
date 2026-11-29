@@ -59,7 +59,7 @@ impl Shelves {
             |row| row.get(0),
         )?;
         self.spaces = db
-            .prepare("SELECT s.id,s.profile,s.name,json_extract(e.extras,'$.icon'),s.id=(SELECT min(h.id) FROM spaces h WHERE h.profile=s.profile) FROM spaces s LEFT JOIN space_exchange e ON e.space=s.id ORDER BY s.profile,s.id")?
+            .prepare("SELECT s.id,s.profile,s.name,json_extract(e.extras,'$.icon'),s.id=(SELECT min(h.id) FROM spaces h WHERE h.profile=s.profile) FROM ordered_spaces s LEFT JOIN space_exchange e ON e.space=s.id ORDER BY s.profile,s.position,s.id")?
             .query_map([], space_buttons::Button::read)?
             .collect::<rusqlite::Result<_>>()?;
         Ok(())

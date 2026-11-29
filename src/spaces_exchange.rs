@@ -10,7 +10,14 @@ use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, *};
 type Exchange<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub(crate) const SCHEMA: &str =
     "CREATE TABLE IF NOT EXISTS space_exchange(space INTEGER PRIMARY KEY, extras TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS pin_exchange(pin INTEGER PRIMARY KEY, attributes TEXT NOT NULL);";
+CREATE TABLE IF NOT EXISTS pin_exchange(pin INTEGER PRIMARY KEY, attributes TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS space_positions(space INTEGER PRIMARY KEY, position INTEGER NOT NULL);
+CREATE VIEW IF NOT EXISTS ordered_spaces AS
+    SELECT s.*, COALESCE(p.position, 9223372036854775807) AS position
+    FROM spaces s LEFT JOIN space_positions p ON p.space=s.id;
+CREATE TRIGGER IF NOT EXISTS forget_space_position AFTER DELETE ON spaces BEGIN
+    DELETE FROM space_positions WHERE space=OLD.id;
+END;";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 fn list<'a>(object: &'a Value, key: &str) -> Exchange<&'a [Value]> {
@@ -162,8 +169,8 @@ fn export(db: &Connection, slot: i64) -> Exchange<Value> {
             let mut spaces = Vec::new();
             let mut shared_candidates = Vec::new();
             let mut stmt=tx.prepare("SELECT s.id,s.name,COALESCE(w.deck,s.deck,'{}'),COALESCE(c.colour,0),COALESCE(e.extras,'{}')
-                FROM spaces s LEFT JOIN window_decks w ON w.space=s.id AND w.window=? AND w.window<>1
-                LEFT JOIN space_colours c ON c.space=s.id LEFT JOIN space_exchange e ON e.space=s.id WHERE s.profile=? ORDER BY s.id")?;
+                FROM ordered_spaces s LEFT JOIN window_decks w ON w.space=s.id AND w.window=? AND w.window<>1
+                LEFT JOIN space_colours c ON c.space=s.id LEFT JOIN space_exchange e ON e.space=s.id WHERE s.profile=? ORDER BY s.position,s.id")?;
             let mut rows = stmt.query([slot, pid])?;
             while let Some(row) = rows.next()? {
                 let sid: i64 = row.get(0)?;

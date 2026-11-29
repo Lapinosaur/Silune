@@ -65,6 +65,7 @@ pub fn open(test: bool) -> rusqlite::Result<Connection> {
         INSERT OR IGNORE INTO library_revision VALUES(1,0);
         CREATE TRIGGER IF NOT EXISTS new_library_entry AFTER INSERT ON entries BEGIN UPDATE library_revision SET revision=revision+1 WHERE id=1; END;
         CREATE TRIGGER IF NOT EXISTS removed_library_entry AFTER DELETE ON entries BEGIN UPDATE library_revision SET revision=revision+1 WHERE id=1; END;")?;
+    crate::site_access::migrate(&db)?;
     crate::home_folder::migrate(&db)?;
     Ok(db)
 }

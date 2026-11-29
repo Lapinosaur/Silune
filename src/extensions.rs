@@ -186,14 +186,19 @@ impl App {
                 mode,
             )? {
                 Some(0) if !sites.is_empty() => self.update_sites(&id, ""),
-                Some(1) => self.ask_name(
-                    NameTarget::EditSites(id),
-                    if sites == site_access::ALL_REQUESTED {
-                        ""
+                Some(1) => {
+                    let list = if sites.is_empty() || sites == site_access::ALL_REQUESTED {
+                        self.library.query_row(
+                            "SELECT remembered_sites FROM extension_access WHERE profile=? AND id=?",
+                            rusqlite::params![self.spaces.store, id], |row| row.get::<_, String>(0)
+                        ).map_err(spaces::database_error)?
                     } else {
-                        sites
-                    },
-                ),
+                        sites.to_owned()
+                    };
+                    self.status =
+                        "Enter hostnames, or use *.example.com to include subdomains".into();
+                    self.ask_name(NameTarget::EditSites(id), &list)
+                }
                 Some(2) if sites != site_access::ALL_REQUESTED => {
                     self.update_sites(&id, site_access::ALL_REQUESTED)
                 }

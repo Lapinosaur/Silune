@@ -55,7 +55,7 @@ interface MarkdownCopy {
             for (const attr of [...node.attributes]) {
                 if (/^on/i.test(attr.name) || attr.name === 'srcdoc') node.removeAttribute(attr.name);
             }
-            if (node instanceof HTMLAnchorElement && !/^https?:$/.test(node.protocol))
+            if (node instanceof HTMLAnchorElement && !/^(?:https?|mailto):$/.test(node.protocol))
                 node.removeAttribute('href');
         }
         article.id = 'office-reader';
@@ -163,7 +163,18 @@ interface MarkdownCopy {
     // The renderer builds a small set of DOM elements. Source HTML remains ordinary text.
     function markdownArticle(copy: MarkdownCopy) {
         const article = document.createElement('article');
-        const lines = copy.text.replace(/\r\n?/g, '\n').split('\n');
+        const lines = copy.text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+        let metadataTitle = '';
+        if (lines[0]?.trim() === '---' && lines[1]?.includes(':')) {
+            const end = lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)$/.test(line.trim()));
+            if (end > 0) {
+                const field = lines.slice(1, end).find(line => line.startsWith('title:'));
+                metadataTitle = (field?.slice(6).trim() || '').replace(/^(["'])(.*)\1$/, '$2');
+                lines.splice(0, end + 1);
+            }
+        }
+        let container: HTMLElement = article;
+        const callouts: {name: string; element: HTMLElement}[] = [];
         let title = '',
             paragraph = [],
             block = null,
@@ -171,7 +182,7 @@ interface MarkdownCopy {
             list = null;
         function inline(parent: HTMLElement, text: string) {
             const pattern =
-                /(!?)\[([^\]\n]*)\]\(([^()\s]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*/g;
+                /(!?)\[([^\]\n]*)\]\(([^()\s]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|~~([^~\n]+)~~/g;
             let offset = 0;
             for (const m of text.matchAll(pattern)) {
                 parent.append(text.slice(offset, m.index));
@@ -193,8 +204,8 @@ interface MarkdownCopy {
                         parent.append(element);
                     } else parent.append(m[2]);
                 } else {
-                    const el = document.createElement(m[4] ? 'code' : m[7] ? 'em' : 'strong');
-                    el.textContent = m[4] || m[5] || m[6] || m[7];
+                    const el = document.createElement(m[4] ? 'code' : m[7] ? 'em' : m[8] ? 'del' : 'strong');
+                    el.textContent = m[4] || m[5] || m[6] || m[7] || m[8];
                     parent.append(el);
                 }
             }
@@ -204,11 +215,38 @@ interface MarkdownCopy {
             if (paragraph.length) {
                 const p = document.createElement('p');
                 inline(p, paragraph.join(' '));
-                article.append(p);
+                container.append(p);
                 paragraph = [];
             }
         }
-        for (const line of lines) {
+        // Keep escaped pipes inside their cell. Delimiter alignment applies to every row.
+        function cells(line: string): string[] {
+            return line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '')
+                .split(/(?<!\\)\|/).map(value => value.trim().replace(/\\\|/g, '|'));
+        }
+        function table(first: string[], alignment: string[], offset: number): number {
+            const node = document.createElement('table');
+            const head = node.createTHead(), body = node.createTBody();
+            function row(group: HTMLTableSectionElement, values: string[], tag: 'th'|'td') {
+                const tr = group.insertRow();
+                for (let col = 0; col < alignment.length; col++) {
+                    const cell = document.createElement(tag);
+                    const pattern = alignment[col];
+                    if (pattern.startsWith(':')) cell.style.textAlign = pattern.endsWith(':') ? 'center' : 'left';
+                    else if (pattern.endsWith(':')) cell.style.textAlign = 'right';
+                    inline(cell, values[col] || '');
+                    tr.append(cell);
+                }
+            }
+            row(head, first, 'th');
+            while (offset + 1 < lines.length && lines[offset + 1].includes('|') && lines[offset + 1].trim()) {
+                row(body, cells(lines[++offset]), 'td');
+            }
+            container.append(node);
+            return offset;
+        }
+        for (let index = 0; index < lines.length; index++) {
+            const line = lines[index];
             const marker = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
             if (block) {
                 if (
@@ -227,9 +265,34 @@ interface MarkdownCopy {
                 const pre = document.createElement('pre');
                 block = document.createElement('code');
                 pre.append(block);
-                article.append(pre);
+                container.append(pre);
                 fence = marker[1];
                 continue;
+            }
+            const component = line.trim().match(/^<(\/?)(Note|Tip|Info|Warning|Caution|Danger|Check|Callout|Aside|Admonition)(?:\s+[^<>]*)?>$/i);
+            if (component) {
+                flush();
+                list = null;
+                const name = component[2].toLowerCase();
+                if (!component[1]) {
+                    const quote = document.createElement('blockquote');
+                    container.append(quote);
+                    callouts.push({name, element: quote});
+                    container = quote;
+                } else if (callouts.at(-1)?.name === name) {
+                    callouts.pop();
+                    container = callouts.at(-1)?.element || article;
+                }
+                continue;
+            }
+            if (line.includes('|') && /^\s*[:|\-][\s:|\-]+$/.test(lines[index + 1] || '')) {
+                const first = cells(line), alignment = cells(lines[index + 1]);
+                if (first.length === alignment.length && alignment.every(cell => /^:?-+:?$/.test(cell))) {
+                    flush();
+                    list = null;
+                    index = table(first, alignment, index + 1);
+                    continue;
+                }
             }
             const heading = line.match(/^(#{1,6})\s+(.+)$/),
                 bullet = line.match(/^\s*([-*+]|\d+\.)\s+(.+)$/);
@@ -238,17 +301,25 @@ interface MarkdownCopy {
                 list = null;
                 const h = document.createElement('h' + heading[1].length);
                 inline(h, heading[2]);
-                if (heading[1] === '#' && !title) title = h.textContent;
-                else article.append(h);
+                if (heading[1] === '#' && !title && container === article) title = h.textContent;
+                else container.append(h);
             } else if (bullet) {
                 flush();
                 const tag = /\d/.test(bullet[1]) ? 'ol' : 'ul';
                 if (list?.localName !== tag) {
                     list = document.createElement(tag);
-                    article.append(list);
+                    container.append(list);
                 }
                 const li = document.createElement('li');
-                inline(li, bullet[2]);
+                const task = bullet[2].match(/^\[([ xX])\]\s+(.*)$/);
+                if (task) {
+                    const check = document.createElement('input');
+                    check.type = 'checkbox';
+                    check.disabled = true;
+                    check.checked = task[1].toLowerCase() === 'x';
+                    li.append(check, ' ');
+                }
+                inline(li, task ? task[2] : bullet[2]);
                 list.append(li);
             } else if (!line.trim()) {
                 flush();
@@ -259,7 +330,7 @@ interface MarkdownCopy {
             }
         }
         flush();
-        return { article, title: title || document.querySelector('h1')?.textContent || document.title };
+        return { article, title: title || metadataTitle || document.querySelector('h1')?.textContent || document.title };
     }
 
     function extractDocument() {

@@ -49,7 +49,7 @@ pub(super) fn destination(
 
 impl App {
     unsafe fn space_choices(&self) -> Result<Vec<(i64, String)>> {
-        let mut st=self.library.prepare("SELECT s.id,p.name || ' / ' || s.name FROM spaces s JOIN profiles p ON p.id=s.profile ORDER BY p.id,s.id").map_err(spaces::database_error)?;
+        let mut st=self.library.prepare("SELECT s.id,p.name || ' / ' || s.name FROM ordered_spaces s JOIN profiles p ON p.id=s.profile ORDER BY p.id,s.position,s.id").map_err(spaces::database_error)?;
         let choices = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(spaces::database_error)?

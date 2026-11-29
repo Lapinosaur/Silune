@@ -455,8 +455,53 @@ chrome.runtime.onMessage.addListener((origin,sender,reply)=>{
                 }
                 return;
             }
+            if self.smoke_step == 234 {
+                if self
+                    .extensions
+                    .iter()
+                    .any(|e| e.name == "Site fixture (*.aeris.test)")
+                {
+                    if let Err(error) = self.add_tab("https://allowed.aeris.test/index.html".into())
+                    {
+                        self.finish_smoke(false, &error.to_string());
+                        return;
+                    }
+                    self.smoke_step = 231;
+                }
+                return;
+            }
+            if self.smoke_step == 233
+                && self
+                    .smoke_results
+                    .get("wildcard_extension_sites_pass")
+                    .is_none()
+            {
+                let Some(id) = self
+                    .extensions
+                    .iter()
+                    .find(|e| e.name == "Site fixture")
+                    .map(|e| e.id.clone())
+                else {
+                    return;
+                };
+                let previous = self.library.query_row(
+                    "SELECT remembered_sites FROM extension_access WHERE profile=? AND id=?",
+                    rusqlite::params![self.spaces.store, id],
+                    |r| r.get::<_, String>(0),
+                );
+                let remembered = previous.as_deref() == Ok("allowed.aeris.test");
+                self.smoke_results["previous_extension_sites_remembered_pass"] = remembered.into();
+                if let Err(error) = self.update_sites(&id, "https://*.aeris.test:443/example") {
+                    self.finish_smoke(false, &error.to_string());
+                    return;
+                }
+                self.smoke_step = 234;
+                return;
+            }
             if self.smoke_step == 233 {
-                let pass = self.smoke_results["all_requested_extension_sites_pass"] == true;
+                let pass = self.smoke_results["all_requested_extension_sites_pass"] == true
+                    && self.smoke_results["wildcard_extension_sites_pass"] == true
+                    && self.smoke_results["previous_extension_sites_remembered_pass"] == true;
                 self.finish_smoke(
                     pass,
                     if pass {

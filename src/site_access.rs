@@ -9,29 +9,100 @@ fn io(e: std::io::Error) -> Error {
     Error::new(E_FAIL, e.to_string())
 }
 
-pub(crate) fn hosts(input: &str) -> Result<BTreeSet<String>> {
-    input
-        .split(',')
-        .map(|part| {
-            let host = part.trim().to_ascii_lowercase();
-            if host.is_empty()
-                || host.len() > 253
-                || !host.split('.').all(|l| {
-                    !l.is_empty()
-                        && l.len() <= 63
-                        && !l.starts_with('-')
-                        && !l.ends_with('-')
-                        && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                })
-            {
-                Err(invalid(
-                    "Enter exact hostnames separated by commas (for example, example.com).",
-                ))
-            } else {
-                Ok(host)
-            }
+pub(crate) fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    // Check inside a write transaction as two browser windows may start together.
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('extension_access') WHERE name='remembered_sites')",
+        [], |r| r.get(0),
+    )?;
+    if !exists {
+        tx.execute_batch(
+            "ALTER TABLE extension_access ADD COLUMN remembered_sites TEXT NOT NULL DEFAULT ''",
+        )?;
+    }
+    tx.commit()
+}
+
+pub(crate) fn remember_install(
+    db: &rusqlite::Connection,
+    profile: i64,
+    id: &str,
+    folder: &str,
+    template: &str,
+    sites: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO extension_access(profile,id,folder,template,sites,remembered_sites)
+         VALUES(?1,?2,?3,?4,?5,CASE WHEN ?5 IN ('',?6) THEN '' ELSE ?5 END)
+         ON CONFLICT(profile,id) DO UPDATE SET
+         folder=excluded.folder,template=excluded.template,sites=excluded.sites,
+         remembered_sites=CASE WHEN excluded.remembered_sites<>'' THEN excluded.remembered_sites
+            WHEN extension_access.sites NOT IN ('',?6) THEN extension_access.sites
+            ELSE extension_access.remembered_sites END",
+        rusqlite::params![profile, id, folder, template, sites, ALL_REQUESTED],
+    )?;
+    Ok(())
+}
+
+// Keep user-selected exact hosts exact. A leading *. explicitly includes subdomains.
+fn site_pattern(input: &str) -> Option<String> {
+    let text = input.trim().to_ascii_lowercase();
+    if text.contains('\\') || text.chars().any(char::is_control) {
+        return None;
+    }
+    let location = match text.split_once("://") {
+        Some(("http" | "https", location)) => location,
+        Some(_) => return None,
+        None => text.as_str(),
+    };
+    let authority = location.split(['/', '?', '#']).next()?;
+    let name = match authority.split_once(':') {
+        Some((host, port)) => {
+            port.parse::<u16>().ok()?;
+            host
+        }
+        None => authority,
+    };
+    let name = name.trim_end_matches('.');
+    let host = name.strip_prefix("*.").unwrap_or(name);
+    if host.len() > 253
+        || !host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
         })
-        .collect()
+    {
+        return None;
+    }
+    if host != name
+        && (!host.contains('.') || host.bytes().all(|b| b == b'.' || b.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+pub(crate) fn hosts(input: &str) -> Result<BTreeSet<String>> {
+    input.split(',').map(|part| site_pattern(part).ok_or_else(|| invalid(
+        "Enter sites separated by commas. Use example.com for one host or *.example.com to include subdomains.",
+    ))).collect()
+}
+
+fn covers(pattern: &str, site: &str) -> bool {
+    pattern == "*"
+        || pattern == site
+        || pattern.strip_prefix("*.").is_some_and(|base| {
+            let site = site.strip_prefix("*.").unwrap_or(site);
+            site == base
+                || site
+                    .strip_suffix(base)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        })
 }
 
 fn intersect(pattern: &str, site: &str) -> Option<String> {
@@ -46,19 +117,14 @@ fn intersect(pattern: &str, site: &str) -> Option<String> {
     }
     let (host, path) = tail.split_once('/')?;
     let host = host.to_ascii_lowercase();
-    if host == "*"
-        || host == site
-        || host.strip_prefix("*.").is_some_and(|base| {
-            site == base
-                || site
-                    .strip_suffix(base)
-                    .is_some_and(|prefix| prefix.ends_with('.'))
-        })
-    {
-        Some(format!("{scheme}://{site}/{path}"))
+    let restricted = if covers(&host, site) {
+        site
+    } else if covers(site, &host) {
+        &host
     } else {
-        None
-    }
+        return None;
+    };
+    Some(format!("{scheme}://{restricted}/{path}"))
 }
 
 fn scoped_matches(patterns: &Value, allowed: &BTreeSet<String>) -> Result<BTreeSet<String>> {
@@ -343,7 +409,86 @@ mod tests {
         );
         assert!(intersect("https://example.com/*", "work.example.com").is_none());
         assert!(intersect("https://*.example.com/*", "notexample.com").is_none());
-        assert!(hosts("https://example.com/").is_err());
+        assert_eq!(
+            site_pattern("HTTPS://WWW.Example.COM.:443/path?q=1").as_deref(),
+            Some("www.example.com")
+        );
+        assert_eq!(
+            site_pattern("*.News.Example.com").as_deref(),
+            Some("*.news.example.com")
+        );
+        for invalid in [
+            "*",
+            "*.localhost",
+            "*.127.0.0.1",
+            "https://user@example.com",
+            "example.com:nope",
+            "chrome://settings",
+            "https://example.com\\@elsewhere.test/",
+        ] {
+            assert!(site_pattern(invalid).is_none(), "{invalid}");
+        }
+    }
+    #[test]
+    fn switching_access_modes_recalls_the_last_list_in_each_profile() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE extension_access(profile INTEGER,id TEXT,folder TEXT,template TEXT,sites TEXT,PRIMARY KEY(profile,id));
+            INSERT INTO extension_access VALUES(1,'ext','abc','{}','old.example')").unwrap();
+        migrate(&db).unwrap();
+        migrate(&db).unwrap();
+        let remembered = |profile| {
+            db.query_row(
+                "SELECT remembered_sites FROM extension_access WHERE profile=? AND id='ext'",
+                [profile],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        remember_install(&db, 1, "ext", "abc", "{}", "").unwrap();
+        assert_eq!(remembered(1), "old.example");
+        remember_install(&db, 2, "ext", "def", "{}", "other.test").unwrap();
+        remember_install(&db, 1, "ext", "abc", "{}", ALL_REQUESTED).unwrap();
+        assert_eq!(remembered(1), "old.example");
+        remember_install(&db, 1, "ext", "abc", "{}", "*.example.org").unwrap();
+        remember_install(&db, 1, "ext", "abc", "{}", "").unwrap();
+        assert_eq!(remembered(1), "*.example.org");
+        assert_eq!(remembered(2), "other.test");
+        db.execute("DELETE FROM extension_access WHERE profile=1", [])
+            .unwrap();
+        remember_install(&db, 1, "ext", "abc", "{}", ALL_REQUESTED).unwrap();
+        assert_eq!(remembered(1), "");
+    }
+    #[test]
+    fn wildcard_selection_never_broadens_declared_permissions() {
+        let manifest = json!({"manifest_version":3,"name":"Sites","version":"1","host_permissions":["https://login.example.org/*"],"optional_host_permissions":["https://*.img.example.org/*", "https://unrelated.test/*"],"content_scripts":[{"matches":["https://*.example.org/news/*","http://notexample.org/*"],"js":["run.js"]}]});
+        let (scoped, saved) = policy_manifest(&manifest, "*.example.org").unwrap();
+        assert_eq!(saved, "*.example.org");
+        assert_eq!(
+            scoped["host_permissions"],
+            json!(["https://login.example.org/*"])
+        );
+        assert_eq!(
+            scoped["optional_host_permissions"],
+            json!(["https://*.img.example.org/*"])
+        );
+        assert_eq!(
+            scoped["content_scripts"][0]["matches"],
+            json!(["https://*.example.org/news/*"])
+        );
+        assert_eq!(
+            intersect("https://*.example.org/news/*", "*.img.example.org").as_deref(),
+            Some("https://*.img.example.org/news/*")
+        );
+        assert!(intersect("https://notexample.org/*", "*.example.org").is_none());
+        assert!(intersect("https://*.other.test/*", "*.example.org").is_none());
+        assert_eq!(
+            intersect("https://example.org/*", "*.example.org").as_deref(),
+            Some("https://example.org/*")
+        );
+        assert_eq!(
+            intersect("<all_urls>", "example.org").as_deref(),
+            Some("*://example.org/*")
+        );
     }
     #[test]
     fn click_mode_removes_persistent_access() {

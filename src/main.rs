@@ -2129,12 +2129,15 @@ impl App {
                         .file_name()
                         .and_then(|s| s.to_str())
                         .ok_or_else(|| Error::from(E_INVALIDARG))?;
-                    self.library
-                        .execute(
-                            "INSERT OR REPLACE INTO extension_access VALUES(?,?,?,?,?)",
-                            rusqlite::params![profile, id, folder, template, sites],
-                        )
-                        .map_err(spaces::database_error)?;
+                    site_access::remember_install(
+                        &self.library,
+                        profile,
+                        &id,
+                        folder,
+                        &template,
+                        &sites,
+                    )
+                    .map_err(spaces::database_error)?;
                     if profile == self.spaces.store {
                         self.refresh_extensions()?;
                     }
@@ -2244,10 +2247,19 @@ impl App {
                     if worker.is_null() {
                         self.smoke_step = 231;
                     } else {
-                        self.smoke_results["all_requested_extension_sites_pass"] =
-                            (report["origin"] == "https://allowed.aeris.test"
-                                && worker["pass"] == true)
-                                .into();
+                        let criterion = if self
+                            .extensions
+                            .iter()
+                            .any(|e| e.name == "Site fixture (*.aeris.test)")
+                        {
+                            "wildcard_extension_sites_pass"
+                        } else {
+                            "all_requested_extension_sites_pass"
+                        };
+                        self.smoke_results[criterion] = (report["origin"]
+                            == "https://allowed.aeris.test"
+                            && worker["pass"] == true)
+                            .into();
                         self.smoke_step = 233;
                     }
                 }
@@ -3151,6 +3163,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 let x = (l.0 as i16) as f32 / app.scale;
                 let y = ((l.0 >> 16) as i16) as f32 / app.scale;
                 let hit = app.hit(x, y);
+                if (extensions::FIRST_PIN..=extensions::LAST_PIN).contains(&hit) {
+                    if let Err(e) =
+                        app.manage_extension((hit - extensions::FIRST_PIN) as usize, x, y)
+                    {
+                        app.status = e.to_string();
+                    }
+                    return Some(LRESULT(0));
+                }
                 if let Some(direction) = navigation_menu::Direction::from_button(hit) {
                     if let Err(e) = app.request_navigation_menu(direction, x, y) {
                         app.status = e.to_string();

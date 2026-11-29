@@ -7,6 +7,7 @@ pub const PAD_BLOCK: f32 = 8.;
 pub const INSET: f32 = 2.;
 pub const SMALL_RADIUS: f32 = 7.;
 pub const CARD_RADIUS: f32 = 10.;
+#[derive(Clone, Copy)]
 pub struct MenuItem<'a> {
     pub label: &'a str,
     pub enabled: bool,
