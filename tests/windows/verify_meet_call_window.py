@@ -103,9 +103,16 @@ def run(executable,case):
                 if not target:
                     assert not page.evaluate('Object.hasOwn(documentPictureInPicture,"requestWindow")')
                     assert click_renderer(main)
-                    page.wait_for_function("!!proof.error")
+                    page.wait_for_function("proof.moved || !!proof.error")
                     assert not window(desktop,proc.pid,"AerisSitePopup")
-                    return {"passed":True,"native_method_preserved":True,"native_result":page.evaluate("proof.error")}
+                    native_result = page.evaluate("proof.error || 'opened'")
+                    if native_result == "opened":
+                        page.evaluate("activeChild.close()")
+                        page.wait_for_function("proof.restored && proof.closed")
+                    page.get_by_role("button", name="Mute", exact=True).press("Enter")
+                    page.wait_for_function("proof.clicks === 1 && proof.trusted")
+                    return {"passed":True,"native_method_preserved":True,"native_result":native_result,
+                            "inline_controls_usable":True}
                 page.wait_for_function('Object.hasOwn(documentPictureInPicture,"requestWindow")')
                 assert page.evaluate("proof.deniedWithoutGesture===true"),page.evaluate("proof")
                 assert not window(desktop,proc.pid,"AerisSitePopup")

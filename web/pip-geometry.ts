@@ -20,6 +20,10 @@
     }
     function draw() {
         stopTimer();
+        if (video.mediaKeys) {
+            releaseBackdrop();
+            return;
+        }
         if (!context || !canvas || document.hidden || video.readyState < 2) return;
         try {
             context.drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -44,7 +48,7 @@
         }
         const ratio = width / height;
         const gap = Math.max(innerWidth - innerHeight * ratio, innerHeight - innerWidth / ratio);
-        if (gap <= 1.5 / (devicePixelRatio || 1)) {
+        if (video.mediaKeys || gap <= 1.5 / (devicePixelRatio || 1)) {
             releaseBackdrop();
             return;
         }

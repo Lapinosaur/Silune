@@ -35,7 +35,7 @@ def color_frame(color):
     return raw[at + 8 : at + 8 + int.from_bytes(raw[at + 4 : at + 8], "little")]
 
 
-def movie(colors=((32, 180, 120),)):
+def movie(colors=((32, 180, 120),), *, track_encoding=b"", encode_frame=None):
     # Seekable VP8 keyframes. Different ten-second bands make previews verifiable.
     frames = [color_frame(color) for color in colors]
     header = element("1a45dfa3", element("4286", b"\1") + element("42f7", b"\1") +
@@ -46,7 +46,7 @@ def movie(colors=((32, 180, 120),)):
                    element("5741", b"Silune fixture"))
     video = element("e0", element("b0", bytes([160])) + element("ba", bytes([96])))
     track = element("1654ae6b", element("ae", element("d7", b"\1") + element("73c5", b"\1") +
-                    element("83", b"\1") + element("86", b"V_VP8") + video))
+                    element("83", b"\1") + element("86", b"V_VP8") + video + track_encoding))
     clusters = bytearray()
     cues = bytearray()
     seek_head = element("114d9b74",element("4dbb",element("53ab",bytes.fromhex("1c53bb6b"))+element("53ac",b"\0"*4)))
@@ -55,7 +55,10 @@ def movie(colors=((32, 180, 120),)):
         address = len(seek_head) + len(info) + len(track) + len(clusters)
         cue_track = element("b7", element("f7",b"\1") + element("f1",address.to_bytes(4,"big")))
         cues += element("bb", element("b3",t.to_bytes(2,"big")) + cue_track)
-        blocks = b"".join(element("a3",b"\x81"+n.to_bytes(2,"big")+b"\x80"+frame) for n in range(0,1000,200))
+        blocks = bytearray()
+        for offset in range(0, 1000, 200):
+            payload = encode_frame(frame) if encode_frame else frame
+            blocks.extend(element("a3", b"\x81" + offset.to_bytes(2, "big") + b"\x80" + payload))
         clusters += element("1f43b675",element("e7",t.to_bytes(2,"big"))+blocks)
     cues_at=len(seek_head)+len(info)+len(track)+len(clusters)
     seek_head=seek_head[:-4]+cues_at.to_bytes(4,"big")

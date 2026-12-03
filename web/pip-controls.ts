@@ -71,8 +71,10 @@
     top.append(grip);
     const bottom = part('bottom', group),
         timeline = part('timeline', bottom);
-    const seek = range(timeline, 'Seek', 10000);
+    const seek = range(timeline, 'Seek', 0);
+    seek.step = 'any';
     const bubble = part('bubble', timeline);
+    bubble.setAttribute('aria-hidden', 'true');
     const thumbnail = document.createElement('video');
     thumbnail.dataset.pipThumbnail = '';
     thumbnail.muted = true;
@@ -112,6 +114,10 @@
     function setPreview() {
         if (!hovering || video.mediaKeys || video.srcObject || !/^https?:/i.test(video.currentSrc)) {
             bubble.removeAttribute('data-image');
+            if (thumbnail.hasAttribute('src')) {
+                thumbnail.removeAttribute('src');
+                thumbnail.load();
+            }
             return;
         }
         if (thumbnail.getAttribute('src') !== video.currentSrc) {
@@ -160,17 +166,25 @@
         'input',
         () => {
             const [start, end] = windowRange();
-            if (end > start) video.currentTime = start + ((end - start) * seek.valueAsNumber) / 10000;
+            if (end > start) video.currentTime = Math.max(start, Math.min(end, seek.valueAsNumber));
         },
         options,
     );
     seek.addEventListener(
         'keydown',
         (e) => {
-            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-                e.preventDefault();
-                move(e.key === 'ArrowLeft' ? -5 : 5);
+            if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+            const [start, end] = windowRange();
+            switch (e.key) {
+                case 'ArrowLeft':
+                case 'ArrowDown': move(-5); break;
+                case 'ArrowRight':
+                case 'ArrowUp': move(5); break;
+                case 'Home': video.currentTime = start; break;
+                case 'End': video.currentTime = end; break;
+                default: return;
             }
+            e.preventDefault();
         },
         options,
     );
@@ -215,12 +229,15 @@
             position = video.currentTime;
         seek.disabled = back.disabled = forward.disabled = end <= start;
         const f = end > start ? Math.max(0, Math.min(1, (position - start) / (end - start))) : 0;
-        seek.value = String(Math.round(10000 * f));
+        seek.min = String(start);
+        seek.max = String(end);
+        seek.value = String(position);
         seek.style.setProperty('--fill', f * 100 + '%');
         clock.textContent = Number.isFinite(video.duration)
             ? time(position) + ' / ' + time(video.duration)
             : 'Live';
-        seek.setAttribute('aria-valuetext', time(position));
+        seek.setAttribute('aria-valuetext', Number.isFinite(video.duration)
+            ? time(position) + ' of ' + time(video.duration) : time(position));
         volume.value = String(Math.round((video.muted ? 0 : video.volume) * 100));
         volume.style.setProperty('--fill', volume.value + '%');
         volume.setAttribute('aria-valuetext', volume.value + ' percent');
