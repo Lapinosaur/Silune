@@ -54,11 +54,8 @@ fn stream(
         }
         out.write_all(&block[..n])?;
         written += n as u64;
-        if total > 0 {
-            pct.store(
-                (written.saturating_mul(100) / total).min(99) as u8,
-                Ordering::Relaxed,
-            );
+        if let Some(percent) = written.saturating_mul(100).checked_div(total) {
+            pct.store(percent.min(99) as u8, Ordering::Relaxed);
         }
     }
     if total > 0 && written != total {
