@@ -256,6 +256,17 @@ impl App {
             ),
         ];
         rows[6].enabled = self.private_folder.is_none();
+        if self.private_folder.is_none() && profile == self.spaces.store {
+            let mut access = row(
+                10,
+                "Extensions on this site…",
+                0xea86,
+                "Privacy",
+                format!("Review extension access settings for {host}."),
+            );
+            access.enabled = !self.extensions.is_empty();
+            rows.insert(6, access);
+        }
         if self.preferences.dark && self.visual.on(visual_settings::Item::DarkenPages) {
             rows.push(row(
                 9,
@@ -299,6 +310,9 @@ impl App {
             }
             Some(4) => self.protection_menu(x, y)?,
             Some(5) => self.site_permissions(x, y)?,
+            Some(9) if self.current_site_rule() == Some((profile, host.clone())) => {
+                self.show_extension_access(x, y, Some(&host))?;
+            }
             Some(8) => self.choose_site_dusk(x, y)?,
             Some(7) => self.developer_action(developer_mode::Command::ToggleSite)?,
             Some(6) if self.private_folder.is_some() => {}

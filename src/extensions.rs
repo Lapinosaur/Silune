@@ -181,6 +181,18 @@ impl App {
             )))
     }
     pub(crate) unsafe fn extension_access_menu(&mut self, x: f32, y: f32) -> Result<()> {
+        self.show_extension_access(x, y, None)
+    }
+    pub(crate) unsafe fn show_extension_access(
+        &mut self,
+        x: f32,
+        y: f32,
+        host: Option<&str>,
+    ) -> Result<()> {
+        let profile = self.spaces.store;
+        if host.is_some() && self.private_folder.is_some() {
+            return Ok(());
+        }
         let mut scopes = Vec::with_capacity(self.extensions.len());
         for extension in &self.extensions {
             let sites: Option<String> = self
@@ -195,16 +207,27 @@ impl App {
             let scope = match sites.as_deref() {
                 Some("") => "On click",
                 Some(site_access::ALL_REQUESTED) => "All requested sites",
-                Some(list) => list,
+                Some(list) => match host {
+                    Some(host) => site_access::site_list_status(list, host),
+                    None => list,
+                },
                 None => "As requested by its manifest",
             };
-            scopes.push((format!("{} · {scope}", extension.name), sites));
+            let state = if extension.enabled { "" } else { "Off · " };
+            scopes.push((
+                format!("{} · {state}{scope}", extension.name),
+                extension.id.clone(),
+                sites,
+            ));
         }
         let Some(index) = self.choose(x, y, scopes.iter().map(|s| s.0.as_str()), "")? else {
             return Ok(());
         };
-        let id = self.extensions[index].id.clone();
-        self.choose_extension_scope(id, scopes[index].1.as_deref(), x, y)
+        let (_, id, sites) = scopes.swap_remove(index);
+        if self.spaces.store != profile || !self.extensions.iter().any(|ext| ext.id == id) {
+            return Ok(());
+        }
+        self.choose_extension_scope(id, sites.as_deref(), x, y)
     }
     unsafe fn choose_extension_scope(
         &mut self,

@@ -105,6 +105,14 @@ fn covers(pattern: &str, site: &str) -> bool {
         })
 }
 
+pub(crate) fn site_list_status(list: &str, host: &str) -> &'static str {
+    if list.split(',').any(|pattern| covers(pattern.trim(), host)) {
+        "In site list"
+    } else {
+        "Outside site list"
+    }
+}
+
 fn intersect(pattern: &str, site: &str) -> Option<String> {
     let pattern = if pattern == "<all_urls>" {
         "*://*/*"
@@ -401,6 +409,17 @@ fn install_click_action(dest: &Path, manifest: &mut Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn site_list_status_respects_host_boundaries() {
+        let list = "one.example, *.team.example";
+        for host in ["one.example", "team.example", "docs.team.example"] {
+            assert_eq!(site_list_status(list, host), "In site list");
+        }
+        for host in ["sub.one.example", "otherteam.example", "team.example.net"] {
+            assert_eq!(site_list_status(list, host), "Outside site list");
+        }
+    }
+
     #[test]
     fn narrows_requested_hosts_and_keeps_paths() {
         assert_eq!(

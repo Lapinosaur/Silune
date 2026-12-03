@@ -26,11 +26,13 @@ def labels(hwnd):
     return result
 
 
-def install_fixtures(hwnd, pid, folders):
+def install_fixtures(hwnd, pid, folders, *, on_click=False):
     settings = Settings(CreateObject(ui.CUIAutomation, interface=ui.IUIAutomation), hwnd)
     settings.button("Extensions").Invoke()
     for folder in folders:
-        settings.button("Load unpacked extension").Invoke()
+        if on_click:
+            settings.button("Extension access").Invoke()
+        settings.button("Load for on-click access" if on_click else "Load unpacked extension").Invoke()
         picker = wait(lambda: next(iter(windows(pid, "#32770")), None), "extension folder picker")
         field = wait(lambda: next((e for e in windows(pid, "Edit", picker)
                                    if user.GetDlgCtrlID(e) in (1001, 1148, 1152)), None), "folder field")
@@ -44,6 +46,8 @@ def install_fixtures(hwnd, pid, folders):
         if user.IsWindowVisible(picker):
             user.PostMessageW(user.GetDlgItem(picker, 1), 0xf5, 0, 0)
         wait(lambda: not user.IsWindowVisible(picker), "folder picker closed")
+        if on_click:
+            settings.button("Back to Extensions").Invoke()
         settings.button(folder.name)
     settings.button("Close Settings").Invoke()
     wait(lambda: not user.IsWindowVisible(settings.search), "Settings closed")
