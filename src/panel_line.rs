@@ -23,6 +23,7 @@ pub(crate) unsafe fn create(owner: HWND) -> Result<HWND> {
         None,
     )?;
     SendMessageW(field, EM_SETLIMITTEXT, Some(WPARAM(8192)), None);
+    keycaps::FieldHint::Submit.attach(field)?;
     Ok(field)
 }
 

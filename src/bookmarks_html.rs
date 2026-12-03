@@ -223,15 +223,15 @@ fn href(mut attrs: &str) -> Option<String> {
     None
 }
 
-pub fn import(
-    db: &mut Connection,
-    profile: i64,
+type ImportResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn visit_bookmarks(
     data: &[u8],
-) -> Result<usize, Box<dyn std::error::Error>> {
+    mut visit: impl FnMut(&str, &str, &[Option<String>]) -> ImportResult<()>,
+) -> ImportResult<usize> {
     let html = std::str::from_utf8(data)
         .map(str::to_owned)
         .unwrap_or_else(|_| data.iter().map(|b| *b as char).collect());
-    let tx = db.transaction()?;
     let mut stack: Vec<Option<String>> = Vec::new();
     let mut pending = None;
     let mut remaining = html.as_str();
@@ -284,26 +284,67 @@ pub fn import(
             };
             let n = remaining.find('<').unwrap_or(remaining.len());
             let title = decode(remaining[..n].trim());
-            library::save(
-                &tx,
-                profile,
-                library::BOOK,
-                &url,
-                if title.is_empty() { &url } else { &title },
-            )?;
-            let path: Vec<_> = stack.iter().flatten().collect();
-            if !path.is_empty() {
-                tx.execute(
-                    "INSERT OR IGNORE INTO bookmark_locations(profile,url,folder) VALUES(?,?,?)",
-                    params![profile, url, serde_json::to_string(&path)?],
-                )?;
-            }
+            visit(&url, if title.is_empty() { &url } else { &title }, &stack)?;
             count += 1;
         }
     }
     if !found_list || count == 0 {
         return Err("The file contains no HTTP or HTTPS bookmarks.".into());
     }
+    Ok(count)
+}
+
+pub fn preview(data: &[u8], profile: &str) -> ImportResult<String> {
+    let mut examples = Vec::new();
+    let count = visit_bookmarks(data, |_, title, path| {
+        if examples.len() < 3 {
+            let folder = path
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let sample = if folder.is_empty() {
+                title.to_owned()
+            } else {
+                format!("{folder} / {title}")
+            };
+            examples.push(
+                sample
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(100)
+                    .collect::<String>(),
+            );
+        }
+        Ok(())
+    })?;
+    let noun = if count == 1 { "bookmark" } else { "bookmarks" };
+    let mut summary = format!(
+        "Add {count} {noun} to {profile}?\n\n{}",
+        examples.join("\n")
+    );
+    if count > examples.len() {
+        summary.push_str(&format!("\n+ {} more", count - examples.len()));
+    }
+    Ok(summary)
+}
+
+pub fn import(db: &mut Connection, profile: i64, data: &[u8]) -> ImportResult<usize> {
+    let tx = db.transaction()?;
+    let count = visit_bookmarks(data, |url, title, stack| {
+        library::save(&tx, profile, library::BOOK, url, title)?;
+        let path = stack.iter().flatten().collect::<Vec<_>>();
+        if !path.is_empty() {
+            tx.execute(
+                "INSERT OR IGNORE INTO bookmark_locations(profile,url,folder) VALUES(?,?,?)",
+                params![profile, url, serde_json::to_string(&path)?],
+            )?;
+        }
+        Ok(())
+    })?;
     tx.commit()?;
     Ok(count)
 }

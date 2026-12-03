@@ -74,12 +74,19 @@ impl App {
     }
     pub(crate) fn start_window_history(&self) -> rusqlite::Result<()> {
         if self.private_folder.is_none()
+            && !self.quick_window
             && self.smoke.is_none()
             && !other_window(&self.library, self.window_slot)
         {
-            if !self.quick_window && self.workspace.on(workspace_settings::Item::FreshStart) {
+            if self.workspace.on(workspace_settings::Item::FreshStart) {
                 self.freshen_stored_sessions()?;
             }
+            // Only sweep retirement markers when no open window can still be
+            // waiting to validate a live document or preserve an unsaved draft.
+            self.library.execute(
+                "DELETE FROM automatically_closed_twins WHERE closed < unixepoch()-2592000",
+                [],
+            )?;
             self.library
                 .execute("DELETE FROM recently_closed_windows", [])?;
         }
@@ -93,7 +100,42 @@ impl App {
         {
             return Ok(());
         }
-        if !other_window(&self.library, self.window_slot) {
+        let peers: Vec<_> = open_slots(&self.library)
+            .into_iter()
+            .filter(|slot| *slot != self.window_slot)
+            .collect();
+        // A drained primary may still hold its slot lock while WebView2 shuts down.
+        let primary_closing = peers.as_slice() == [1] && self.library.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session WHERE id=1 AND json_array_length(state,'$.tabs')=0)",
+            [], |row| row.get::<_,bool>(0))?;
+        if peers.is_empty() || primary_closing {
+            // When the primary window moved its last tab away, restore the surviving
+            // window on next launch. Keep ordinary multi-window session slots intact.
+            if self.window_slot != 1 {
+                let tx = self.library.unchecked_transaction()?;
+                let promoted = tx.execute(
+                    "UPDATE session SET state=(SELECT state FROM session WHERE id=?1)
+                     WHERE id=1 AND json_array_length(state,'$.tabs')=0
+                     AND EXISTS(SELECT 1 FROM session WHERE id=?1)",
+                    [self.window_slot],
+                )?;
+                if promoted != 0 {
+                    tx.execute("UPDATE spaces SET deck=(SELECT d.deck FROM window_decks d WHERE d.window=?1 AND d.space=spaces.id)
+                                WHERE id IN (SELECT space FROM window_decks WHERE window=?1)", [self.window_slot])?;
+                    tx.execute(
+                        "DELETE FROM window_decks WHERE window=?1",
+                        [self.window_slot],
+                    )?;
+                    tx.execute("DELETE FROM session WHERE id=?1", [self.window_slot])?;
+                }
+                tx.commit()?;
+            }
+            // Only sweep retirement markers when no open window can still be
+            // waiting to validate a live document or preserve an unsaved draft.
+            self.library.execute(
+                "DELETE FROM automatically_closed_twins WHERE closed < unixepoch()-2592000",
+                [],
+            )?;
             self.library
                 .execute("DELETE FROM recently_closed_windows", [])?;
             return Ok(());

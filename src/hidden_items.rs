@@ -1,52 +1,110 @@
 use crate::*;
 use rusqlite::params;
 use std::collections::BTreeMap;
-use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, DOMContentLoadedEventHandler};
+use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
 
-pub type Rules = Rc<RefCell<BTreeMap<(i64, String), Vec<String>>>>;
-unsafe fn apply(web: &ICoreWebView2, rules: &Rules, profile: i64) -> Result<()> {
-    let Some(site) = shield::host(&browser::take_string(|p| web.Source(p))?) else {
-        return Ok(());
-    };
-    let items = rules.borrow();
-    let selectors = items
-        .get(&(profile, site.clone()))
-        .map_or(&[][..], Vec::as_slice);
-    let js = format!(
-        "(()=>{{const SILUNE_SITE_HOST={};const SILUNE_HIDDEN_SELECTORS={};\n{}\n}})()",
-        serde_json::json!(site),
-        serde_json::json!(selectors),
-        include_str!("../target/web/hide-items.js"),
-    );
-    web.ExecuteScript(PCWSTR(wide(&js).as_ptr()), None)
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+pub enum Rule {
+    Selector(String),
+    Content { family: String, identity: String },
 }
-pub unsafe fn attach(web: &ICoreWebView2, rules: Rules, profile: i64) -> Result<()> {
-    let mut token = 0;
-    web.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
-        &DOMContentLoadedEventHandler::create(Box::new(move |web, _| {
-            if let Some(web) = web {
-                apply(&web, &rules, profile)?;
+
+type SiteRules = BTreeMap<(i64, String), Vec<Rule>>;
+pub type Rules = Rc<RefCell<SiteRules>>;
+
+fn with_identity(script: &str) -> String {
+    let identity =
+        include_str!("../target/web/element-identity.js").trim_end_matches([';', '\r', '\n']);
+    script.replace("SILUNE_ELEMENT_IDENTITY", identity)
+}
+
+#[derive(Default)]
+pub struct Registration {
+    generation: Rc<Cell<u64>>,
+    script_id: Rc<RefCell<Option<String>>>,
+}
+
+impl Registration {
+    pub unsafe fn update(&self, web: &ICoreWebView2, rules: &Rules, profile: i64) -> Result<()> {
+        let all = rules.borrow();
+        let mut routes = String::new();
+        for ((id, host), selectors) in all.iter() {
+            if *id == profile {
+                let host = serde_json::json!(host);
+                let selectors = serde_json::json!(selectors);
+                routes.push_str(&format!(
+                    "case {host}: case {host} + '.': return {selectors};\n"
+                ));
             }
-            Ok(())
-        })),
-        &mut token,
-    )
+        }
+        if routes.is_empty() && self.generation.get() == 0 {
+            return Ok(());
+        }
+        let apply = with_identity(include_str!("../target/web/hide-items.js"));
+        // Branch on the browser-owned hostname before constructing any selectors.
+        let source = format!("(()=>{{if (window !== window.top) return; const SILUNE_HIDDEN_SELECTORS = (()=>{{switch(location.hostname){{{routes}default:return [];}}}})();\n{apply}\n}})()");
+        let next = self.generation.get().wrapping_add(1);
+        self.generation.set(next);
+        let generation = self.generation.clone();
+        let current = self.script_id.clone();
+        let target = web.clone();
+        web.AddScriptToExecuteOnDocumentCreated(
+            PCWSTR(wide(&source).as_ptr()),
+            &webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |status, id| {
+                    status?;
+                    let retired = if generation.get() == next {
+                        current.replace(Some(id))
+                    } else {
+                        Some(id)
+                    };
+                    if let Some(id) = retired {
+                        target
+                            .RemoveScriptToExecuteOnDocumentCreated(PCWSTR(wide(&id).as_ptr()))?;
+                    }
+                    Ok(())
+                },
+            )),
+        )?;
+        let Some(host) = shield::host(&browser::take_string(|p| web.Source(p))?) else {
+            return Ok(());
+        };
+        let selectors = all
+            .get(&(profile, host.clone()))
+            .map_or(&[][..], Vec::as_slice);
+        let live = format!("(()=>{{const host={}; if(location.hostname!==host && location.hostname!==host+'.')return; const SILUNE_HIDDEN_SELECTORS={};\n{apply}\n}})()",serde_json::json!(host),serde_json::json!(selectors));
+        web.ExecuteScript(PCWSTR(wide(&live).as_ptr()), None)
+    }
 }
-pub(crate) fn read_rules(
-    db: &rusqlite::Connection,
-) -> Result<BTreeMap<(i64, String), Vec<String>>> {
+pub(crate) fn read_rules(db: &rusqlite::Connection) -> Result<SiteRules> {
     let mut stmt = db
         .prepare("SELECT profile,host,selector FROM hidden_items ORDER BY rowid")
         .map_err(spaces::database_error)?;
     let mut rows = stmt.query([]).map_err(spaces::database_error)?;
-    let mut next = BTreeMap::<(i64, String), Vec<String>>::new();
+    let mut next = SiteRules::new();
     while let Some(r) = rows.next().map_err(spaces::database_error)? {
         next.entry((
             r.get(0).map_err(spaces::database_error)?,
             r.get(1).map_err(spaces::database_error)?,
         ))
         .or_default()
-        .push(r.get(2).map_err(spaces::database_error)?);
+        .push(Rule::Selector(r.get(2).map_err(spaces::database_error)?));
+    }
+    let mut fingerprints = db
+        .prepare("SELECT profile,host,family,identity FROM hidden_content ORDER BY rowid")
+        .map_err(spaces::database_error)?;
+    let mut rows = fingerprints.query([]).map_err(spaces::database_error)?;
+    while let Some(row) = rows.next().map_err(spaces::database_error)? {
+        next.entry((
+            row.get(0).map_err(spaces::database_error)?,
+            row.get(1).map_err(spaces::database_error)?,
+        ))
+        .or_default()
+        .push(Rule::Content {
+            family: row.get(2).map_err(spaces::database_error)?,
+            identity: row.get(3).map_err(spaces::database_error)?,
+        });
     }
     Ok(next)
 }
@@ -63,7 +121,8 @@ impl App {
     pub(crate) unsafe fn refresh_hidden_items(&self) -> Result<()> {
         for tab in self.pages() {
             if let Some(web) = &tab.web {
-                apply(web, &self.hidden_items, tab.profile)?;
+                tab.hidden_registration
+                    .update(web, &self.hidden_items, tab.profile)?;
             }
         }
         Ok(())
@@ -81,7 +140,8 @@ impl App {
         let host = shield::host(&tab.url).unwrap_or_default();
         let undo = element_shapes::can_undo(&self.library, tab.profile, &host)
             .map_err(spaces::database_error)?;
-        let args = serde_json::json!({"expression":include_str!("../target/web/pick-element.js").replace("CAN_UNDO", if undo {"true"}else{"false"}).replace("ALLOW_SHAPES",if self.workspace.on(workspace_settings::Item::Shapes){"true"}else{"false"}),"awaitPromise":true,"returnByValue":true});
+        let script = with_identity(include_str!("../target/web/pick-element.js"));
+        let args = serde_json::json!({"expression":crate::browser::with_hint_style(&script).replace("CAN_UNDO", if undo {"true"}else{"false"}).replace("ALLOW_SHAPES",if self.workspace.on(workspace_settings::Item::Shapes){"true"}else{"false"}),"awaitPromise":true,"returnByValue":true});
         web.CallDevToolsProtocolMethod(
             w!("Runtime.evaluate"),
             PCWSTR(wide(&args.to_string()).as_ptr()),
@@ -119,12 +179,16 @@ impl App {
         if !value["shape"].is_null() && self.workspace.on(workspace_settings::Item::Shapes) {
             return self.save_shape(tab.profile, &site, selector, &value["shape"]);
         }
-        self.library
-            .execute(
+        if let Some(identity) = value["identity"].as_str() {
+            if identity.trim().is_empty() || identity.len() > 1024 { return Ok(()); }
+            self.library.execute("INSERT OR IGNORE INTO hidden_content(profile,host,family,identity) VALUES(?,?,?,?)",
+                params![tab.profile, site, selector, identity])
+        } else {
+            self.library.execute(
                 "INSERT OR IGNORE INTO hidden_items(profile,host,selector) VALUES(?,?,?)",
                 params![tab.profile, site, selector],
             )
-            .map_err(spaces::database_error)?;
+        }.map_err(spaces::database_error)?;
         self.load_hidden_items()?;
         self.refresh_hidden_items()
     }
@@ -157,7 +221,15 @@ impl App {
             .map_err(spaces::database_error)?;
         let mut names: Vec<_> = items
             .iter()
-            .map(|s| format!("Show {s}"))
+            .map(|rule| match rule {
+                Rule::Selector(s) => format!("Show {s}"),
+                Rule::Content { identity, .. } => format!(
+                    "Show {}",
+                    identity
+                        .split_once(':')
+                        .map_or(identity.as_str(), |(_, label)| label)
+                ),
+            })
             .chain(
                 shaped
                     .iter()
@@ -172,8 +244,16 @@ impl App {
         {
             if undo && n + 1 == names.len() {
                 self.undo_shape(profile, &site)?;
-            } else if let Some(selector) = items.get(n) {
-                self.show_hidden_item(profile, &site, selector)?;
+            } else if let Some(rule) = items.get(n) {
+                match rule {
+                    Rule::Selector(selector) => self.show_hidden_item(profile, &site, selector)?,
+                    Rule::Content { family, identity } => {
+                        self.library.execute("DELETE FROM hidden_content WHERE profile=? AND host=? AND family=? AND identity=?",
+                            params![profile,site,family,identity]).map_err(spaces::database_error)?;
+                        self.load_hidden_items()?;
+                        self.refresh_hidden_items()?;
+                    }
+                }
             } else if let Some((selector, _)) = shaped.get(n - items.len()) {
                 self.library
                     .execute(

@@ -1,6 +1,33 @@
 use crate::*;
 impl App {
     unsafe fn check_settings(&mut self) -> Result<bool> {
+        let original = self.current().map(|tab| tab.id);
+        let count = self.tabs.len();
+        for cancel in [
+            Action::HideEdit,
+            Action::Close,
+            Action::Navigate(String::new()),
+        ] {
+            self.request_tab(navigation::HOME.into())?;
+            self.request_tab(navigation::HOME.into())?;
+            if !self.new_tab_draft() || self.tabs.len() != count {
+                return Err(Error::new(
+                    E_FAIL,
+                    "New tab created a page before submission",
+                ));
+            }
+            self.action(cancel)?;
+            if self.field_open
+                || self.tabs.len() != count
+                || self.current().map(|tab| tab.id) != original
+            {
+                return Err(Error::new(
+                    E_FAIL,
+                    "Cancelling a new tab changed the workspace",
+                ));
+            }
+        }
+        self.smoke_results["new_tab_draft_cancel_pass"] = true.into();
         self.verify_launcher_recording()?;
         self.verify_custom_engine()?;
         self.verify_language_pack()?;
@@ -46,7 +73,7 @@ impl App {
         let x = self.left() + 240.;
         let y = 166.;
         let folder = self.download_folder()?;
-        self.settings_page = Page::Passwords;
+        self.reveal_settings_control(Page::Passwords, setting_controls::Setting::SavePasswords)?;
         let row = self
             .visible_settings()
             .iter()
@@ -87,7 +114,6 @@ impl App {
         self.click(x, preview_y)?;
         let disabled = toggled && self.preferences.hide_pin_previews == original_previews;
         self.settings_page = Page::Keyboard;
-        self.advanced_settings = true;
         self.expanded_groups
             .push(setting_controls::SettingsGroup::Mouse);
         let pos = self
@@ -105,8 +131,7 @@ impl App {
         let scroll = self.stored_scroll_disabled()?;
         self.click(x, wheel_y)?;
         self.settings_offset = 0;
-        self.advanced_settings = false;
-        self.settings_page = Page::Appearance;
+        self.reveal_settings_control(Page::Appearance, setting_controls::Setting::LiquidTabs)?;
         let original_plain = self.preferences.plain_tabs;
         let lens_row = self
             .visible_settings()
@@ -143,7 +168,6 @@ impl App {
         for density in components::Density::ALL {
             self.preferences.density = density;
             let card = self.settings_card();
-            self.advanced_settings = true;
             for i in 0..self.visible_settings().len() {
                 self.settings_focus = 4000 + i as i32;
                 self.reveal_setting();
@@ -165,14 +189,16 @@ impl App {
         self.open_settings_page(Page::Keyboard)?;
         self.settings_key(0x27, false)?;
         let entered_settings = self.settings_focus == 4000;
+        self.reveal_settings_control(Page::Keyboard, setting_controls::Setting::Predictions)?;
+        let prediction_focus = self.settings_focus;
         let before = self.predict_history;
         self.settings_key(0x20, false)?;
         let keyboard_toggled = self.predict_history != before;
         self.settings_key(0x0d, false)?;
         self.settings_key(0x09, false)?;
-        let forward = self.settings_focus == 4001;
+        let forward = self.settings_focus == prediction_focus + 1;
         self.settings_key(0x09, true)?;
-        let back = self.settings_focus == 4000;
+        let back = self.settings_focus == prediction_focus;
         self.open_settings_page(Page::Extensions)?;
         let extensions = self.visible_settings();
         let installed = extensions
@@ -351,12 +377,17 @@ chrome.runtime.onMessage.addListener((origin,sender,reply)=>{
         } else {
             "denied.aeris.test"
         };
-        let code=wide(&format!("location.hostname === '{host}' && document.title === 'Extension access fixture' && (document.documentElement.dataset.fixture === 'yes') === {expected}"));
+        let code = wide(&format!("location.hostname === '{host}' && document.title === 'Extension access fixture' && ({expected} && document.documentElement.dataset.worker === undefined ? null : (document.documentElement.dataset.fixture === 'yes') === {expected})"));
         let hwnd = self.hwnd;
         self.current().unwrap().web.as_ref().unwrap().ExecuteScript(
             PCWSTR(code.as_ptr()),
             &ExecuteScriptCompletedHandler::create(Box::new(move |r, data| {
-                emit(hwnd, Event::SiteProbe(r.is_ok() && data == "true"));
+                let observed = if r.is_ok() && data == "null" {
+                    None
+                } else {
+                    Some(r.is_ok() && data == "true")
+                };
+                emit(hwnd, Event::SiteProbe(observed));
                 Ok(())
             })),
         )
@@ -376,6 +407,12 @@ chrome.runtime.onMessage.addListener((origin,sender,reply)=>{
                 false,
                 &format!("Timeout at step {}: {}", self.smoke_step, self.status),
             );
+            return;
+        }
+        if std::mem::take(&mut self.smoke_site_pending) {
+            if self.check_site(self.smoke_step == 41, true).is_err() {
+                self.finish_smoke(false, "Could not read the site's extension worker result");
+            }
             return;
         }
         if std::env::var_os("AERIS_SMOKE_TAB_CYCLE").is_some() {
@@ -529,7 +566,7 @@ chrome.runtime.onMessage.addListener((origin,sender,reply)=>{
             if let Err(e) = self.verify_navigation_menu() {
                 self.finish_smoke(false, &e.to_string());
             }
-        } else if (246..=249).contains(&self.smoke_step) {
+        } else if (246..=249).contains(&self.smoke_step) || (174..=180).contains(&self.smoke_step) {
             if let Err(e) = self.verify_native_sleep() {
                 self.finish_smoke(false, &e.to_string());
             }
@@ -571,7 +608,6 @@ chrome.runtime.onMessage.addListener((origin,sender,reply)=>{
                 self.smoke_step = 240;
                 return;
             }
-            self.glide = Some(visual_effects::LensMotion::retarget(None, 30.));
             let fields = (|| -> Result<(bool, bool)> {
                 library::save(
                     &self.library,
@@ -614,7 +650,7 @@ chrome.runtime.onMessage.addListener((origin,sender,reply)=>{
             let lens_ok = self.paint().is_ok();
             self.preferences.plain_tabs = original_plain;
             self.smoke_results["glass_lens_draw_pass"] = lens_ok.into();
-            self.glide = None;
+            self.effects.lens.clear();
             let mut first = BOOL(0);
             let mut second = BOOL(1);
             if let Some(c) = &self.tabs[0].controller {
@@ -655,13 +691,17 @@ chrome.runtime.onMessage.addListener((origin,sender,reply)=>{
             self.smoke_results["materials_cycle_pass"] =
                 serde_json::json!(self.preferences.material == original_material);
             let _ = self.action(Action::Settings);
-            let settings_ok = self.check_settings().unwrap_or(false);
+            let settings_ok = self.check_settings().unwrap_or_else(|e| {
+                self.smoke_results["settings_error"] = e.to_string().into();
+                false
+            });
             self.smoke_results["settings_controls_pass"] = settings_ok.into();
             let settings_hides_page = !IsWindowVisible(self.host).as_bool();
             let _ = self.action(Action::Settings);
-            let _ = self.action(Action::Theme);
-            let theme_changed = self.preferences.dark;
-            let _ = self.action(Action::Theme);
+            let previous_theme = self.preferences.dark;
+            let _ = self.set_dark_appearance(!self.preferences.dark);
+            let theme_changed = self.preferences.dark != previous_theme;
+            let _ = self.set_dark_appearance(!self.preferences.dark);
             let _ = self.action(Action::Orientation);
             let horizontal =
                 self.preferences.horizontal && self.bounds().top == (52. * self.scale) as i32;
@@ -1103,7 +1143,7 @@ chrome.runtime.onMessage.addListener((origin,sender,reply)=>{
         } else if self.smoke_step == 50
             && self
                 .current()
-                .is_some_and(|t| t.progress.ready && t.icon.is_some())
+                .is_some_and(|t| t.progress.ready && t.icon.compact.is_some())
         {
             self.smoke_results["site_icon_pass"] = true.into();
             let checked = (|| -> Result<bool> {
@@ -1255,7 +1295,6 @@ chrome.runtime.onMessage.addListener((origin,sender,reply)=>{
             self.finish_smoke(
                 [
                     "floating_video_native_window_pass",
-                    "floating_video_minimize_restore_pass",
                     "floating_video_corner_placement_pass",
                     "floating_video_gesture_channel_pass",
                     "floating_video_playback_controls_pass",
@@ -1277,6 +1316,8 @@ chrome.runtime.onMessage.addListener((origin,sender,reply)=>{
                     "held_switcher_grid_pass",
                     "folded_folder_preview_pass",
                     "idle_webview_suspends_and_resumes_pass",
+                    "parked_notification_pin_stays_awake_pass",
+                    "parked_pin_suspend_and_resume_pass",
                     "idle_site_exception_pass",
                     "find_native_dpi_pass",
                     "settings_search_and_omnibox_dpi_pass",
@@ -1423,7 +1464,7 @@ chrome.runtime.onMessage.addListener((origin,sender,reply)=>{
                 let key = (profile, "allowed.aeris.test".to_owned());
                 if restored
                     .get(&key)
-                    .is_none_or(|items| items.as_slice() != ["#hide-sample"])
+                    .is_none_or(|items| !matches!(items.as_slice(), [hidden_items::Rule::Selector(s)] if s == "#hide-sample"))
                 {
                     return Err(Error::new(
                         E_FAIL,

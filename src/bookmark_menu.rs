@@ -148,16 +148,8 @@ impl App {
                 y: (y * self.scale) as i32,
             };
             ClientToScreen(self.hwnd, &mut point).ok()?;
-            let selected = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD,
-                point.x,
-                point.y,
-                Some(0),
-                self.hwnd,
-                None,
-            )
-            .0 as usize;
+            let selected =
+                menu_appearance::track(menu, TPM_RETURNCMD, point.x, point.y, self.hwnd)? as usize;
             Ok(if selected == 0 {
                 None
             } else if let Some(url) = targets.get(selected - 1) {

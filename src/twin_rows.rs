@@ -85,6 +85,10 @@ impl App {
         let Some(other) = self.move_neighbor(index, forward) else {
             return Ok(());
         };
+        self.move_tab_to_row(index, other)
+    }
+    pub(crate) unsafe fn move_tab_to_row(&mut self, index: usize, other: usize) -> Result<()> {
+        let forward = index < other;
         let active = self.current().map(|t| t.id);
         if self.share_tabs {
             if let Some((id, pivot)) = self.tabs[index]

@@ -36,14 +36,13 @@ interface MarkdownCopy {
         if (!followReaderTheme) surface.dataset.officeLook = 'light';
         const shadow = surface.attachShadow({ mode: 'open' });
         const css = new CSSStyleSheet();
-        css.replaceSync(
-            sheet +
-                ':host{display:block;min-height:100%;color:var(--r-ink)}.close{position:sticky;top:12px;float:right;margin:12px;padding:8px 14px;background:var(--r-ground);color:inherit;border:1px solid var(--r-rule);border-radius:18px;font:14px "Segoe UI",sans-serif}',
-        );
+        css.replaceSync(sheet);
         shadow.adoptedStyleSheets = [css];
         const close = document.createElement('button');
-        close.className = 'close';
-        close.textContent = 'Exit reading mode';
+        close.className = 'reader-tool';
+        close.dataset.icon = 'close';
+        close.dataset.tip = 'Exit reading mode';
+        close.setAttribute('aria-label','Exit reading mode');
         close.onclick = () => dialog.close();
         const heading = document.createElement('h1');
         heading.textContent = title;
@@ -62,7 +61,8 @@ interface MarkdownCopy {
         article.prepend(heading, source);
         if (followReaderTheme) {
             const look = document.createElement('select');
-            look.className = 'close';
+            look.className = 'reader-tool';
+            look.dataset.tip = 'Reading appearance';
             look.setAttribute('aria-label', 'Reading appearance');
             for (const [value, label] of [
                 ['system', 'System'],
@@ -79,7 +79,9 @@ interface MarkdownCopy {
         shadow.append(close, article);
         dialog.append(surface);
         document.body.append(dialog);
-        dialog.addEventListener('close', () => dialog.remove(), { once: true });
+        const hints = new AbortController();
+        BROWSER_TOOLTIP_WIDGET(shadow, hints.signal);
+        dialog.addEventListener('close', () => { hints.abort(); dialog.remove(); }, { once: true });
         dialog.showModal();
         close.focus({ preventScroll: true });
     }
@@ -636,24 +638,33 @@ interface MarkdownCopy {
         // Embedded video is part of the article, and so is a chart or a map
         // from one of the chart makers a newsroom puts in it, at the height it
         // had. Any other frame is not: an advertisement, a widget.
-        var players = /youtube|youtu\.be|vimeo|dailymotion|loom\.com|streamable|wistia|ted\.com/i;
-        var charts =
-            /flourish|flo\.uri\.sh|datawrapper|dwcdn\.net|infogram|tableau|ig\.ft\.com|google\.com\/maps/i;
-        var frames = wrap.querySelectorAll('iframe');
-        for (var f = 0; f < frames.length; f++) {
-            var where = frames[f].getAttribute('src') || frames[f].getAttribute('data-src') || '';
-            if (players.test(where)) {
-                frames[f].setAttribute('src', where);
-                frames[f].removeAttribute('height');
-                frames[f].removeAttribute('width');
-            } else if (where && charts.test(where)) {
-                var tall = +frames[f].getAttribute('data-office-height');
-                frames[f].setAttribute('src', where);
-                frames[f].setAttribute('style', 'height:' + (tall > 60 ? tall : 420) + 'px');
-                frames[f].className = 'office-chart';
-            } else {
-                frames[f].remove();
+        const players = ['youtube.com', 'youtube-nocookie.com', 'youtu.be', 'vimeo.com',
+            'dailymotion.com', 'dai.ly', 'loom.com', 'streamable.com', 'wistia.com', 'wistia.net', 'ted.com'];
+        const charts = ['flourish.studio', 'flo.uri.sh', 'datawrapper.de', 'dwcdn.net',
+            'infogram.com', 'tableau.com', 'tableaupublic.com', 'ig.ft.com'];
+        const belongsTo = (host: string, domains: string[]) =>
+            domains.some(domain => host === domain || host.endsWith('.' + domain));
+        for (const frame of wrap.querySelectorAll('iframe')) {
+            const src = frame.getAttribute('src')?.trim();
+            const address = (!src || /^about:blank(?:[?#]|$)/i.test(src)) ? frame.dataset.src : src;
+            const url = address && URL.canParse(address, document.baseURI) ? new URL(address, document.baseURI) : null;
+            if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+                frame.remove();
+                continue;
             }
+            if (belongsTo(url.hostname, players)) {
+                frame.removeAttribute('height');
+                frame.removeAttribute('width');
+            } else if (belongsTo(url.hostname, charts) ||
+                       (belongsTo(url.hostname, ['google.com']) && /^\/maps(?:\/|$)/.test(url.pathname))) {
+                const height = Number(frame.getAttribute('data-office-height'));
+                frame.style.height = (height > 60 ? height : 420) + 'px';
+                frame.className = 'office-chart';
+            } else {
+                frame.remove();
+                continue;
+            }
+            frame.src = url.href;
         }
 
         // A video's poster, which its player also shows as a picture beside it:
@@ -670,9 +681,8 @@ interface MarkdownCopy {
 
         // A video its player fed from the page itself, through a blob: address,
         // has nothing to play once that player is gone. It plays from the plain
-        // stream it names beside that, which WebKit plays on its own, with
-        // controls and never by itself, and fetches nothing of until play is
-        // pressed; with none, it is its poster; with no poster, it goes.
+        // stream named beside it, using the browser's controls. Without a
+        // usable stream, keep the poster if one is available.
         for (var q = 0; q < videos.length; q++) {
             var video = videos[q],
                 fed = /^blob:/.test(video.getAttribute('src') || ''),
@@ -682,14 +692,16 @@ interface MarkdownCopy {
                 if (/^blob:/.test(named[m].getAttribute('src') || '')) fed = true;
                 else if (!plain && /^https?:/.test(named[m].src)) plain = named[m].src;
             }
+            // For a recovered stream, expose its duration unless the publisher opted out.
+            const loadMetadata = fed && plain && video.preload !== 'none';
+            video.removeAttribute('autoplay');
+            video.controls = true;
+            video.preload = loadMetadata ? 'metadata' : 'none';
             if (!fed) continue;
             if (plain) {
                 for (var r = 0; r < named.length; r++) named[r].remove();
-                video.setAttribute('preload', 'metadata');
                 video.setAttribute('src', plain);
-                video.setAttribute('controls', '');
                 video.setAttribute('playsinline', '');
-                video.removeAttribute('autoplay');
                 // Out of the player's box, which the page's stylesheet still sizes
                 // for the player.
                 var player = video.parentElement?.closest('.video-js');

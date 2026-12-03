@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from verify_link_preview import wait, windows, user
 
 
-def chord(hwnd, key, observed):
+def chord(hwnd, key, observed, *, shift=False):
     thread = user.GetWindowThreadProcessId(hwnd, None)
     caller = ctypes.windll.kernel32.GetCurrentThreadId()
     assert user.AttachThreadInput(caller, thread, True)
@@ -22,6 +22,8 @@ def chord(hwnd, key, observed):
     try:
         keys = (ctypes.c_ubyte * 256).from_buffer_copy(before)
         keys[0x11] = keys[0xa2] = 0x80
+        if shift:
+            keys[0x10] = keys[0xa0] = 0x80
         assert user.SetKeyboardState(keys)
         user.PostMessageW(hwnd, 0x100, key, 1)
         return wait(observed, f"Ctrl+{key:02X}")

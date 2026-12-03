@@ -207,11 +207,11 @@ impl App {
             }
             if !opened || target.is_some() {
                 if !delivered {
-                    if self.tabs.len() >= 32 {
+                    if self.tabs.len() >= 32 && !self.can_reuse_start_tab() {
                         self.status = "You can open up to 32 tabs in each space.".into();
                         continue;
                     }
-                    self.add_tab(url)?;
+                    self.open_foreground_destination(url)?;
                 }
                 if let Some((host, id, always)) = remember {
                     self.remember_link_choice(&host, id, always)?;
@@ -267,6 +267,11 @@ impl App {
         background: bool,
         sized: bool,
     ) -> Result<()> {
+        // Only the native popup path keeps the opener's WindowProxy. An unbound
+        // about:blank destination could never receive the site's subsequent content.
+        if url == "about:blank" {
+            return Ok(());
+        }
         if !sized && self.private_folder.is_none() && self.workspace.on(Item::Routes) {
             if let Some(id) =
                 destination(&self.library, &url, false).map_err(spaces::database_error)?
@@ -276,7 +281,7 @@ impl App {
                         return Ok(());
                     }
                     self.switch_space(id)?;
-                    return self.add_tab(url);
+                    return self.open_foreground_destination(url);
                 }
             }
         }
@@ -288,6 +293,7 @@ impl App {
         let opener = self
             .tabs
             .get(source)
+            .filter(|t| !sized && !self.quick_window && t.id == source_id)
             .map(|t| back_swipe::Opener::new(t.id))
             .transpose()?;
         let group = self
@@ -307,7 +313,7 @@ impl App {
         }
         if !background || self.tabs.len() >= 32 {
             let old = self.tabs.len();
-            self.add_tab_at(url, insertion)?;
+            self.add_tab_at(url, insertion, false)?;
             if self.tabs.len() > old {
                 self.tabs[insertion].opener = opener;
                 self.tabs[insertion].group = group;
@@ -324,6 +330,7 @@ impl App {
         self.tabs[insertion].opener = opener;
         self.tabs[insertion].group = group;
         self.background_link(insertion)?;
+        self.animate_new_tab(self.tabs[insertion].id);
         self.reveal_active();
         self.layout();
         self.invalidate();

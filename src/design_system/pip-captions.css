@@ -1,0 +1,7 @@
+.site-captions {position:absolute; inset-inline:5%; bottom:7%; text-align:center;
+    color:white; pointer-events:none; font:600 clamp(14px,4.3vmin,32px)/1.3 system-ui;
+    white-space:pre-line; overflow-wrap:anywhere; text-shadow:0 1px 3px black;}
+.site-captions:empty {display:none}
+.site-captions span {background:rgb(0 0 0 / .78); padding:0 .24em;
+    border-radius:.13em; box-decoration-break:clone; -webkit-box-decoration-break:clone;}
+section:not([data-idle]) ~ .site-captions {bottom:max(12%,74px)}

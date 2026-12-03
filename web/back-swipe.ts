@@ -1,10 +1,13 @@
 (() => {
   const slot=Symbol.for('aeris.backSwipe');
-    const registry = window as typeof window & {[slot]?: AbortController};
-  registry[slot]?.abort();
+  const registry = window as typeof window & {[slot]?: AbortController & {target: string}};
   const endpoint=SWIPE_TARGET;
+  const current=registry[slot];
+  if (current && current.target === endpoint && !current.signal.aborted) return;
+  current?.abort();
+  delete registry[slot];
   if (!endpoint) return;
-  const ctl=new AbortController();
+  const ctl=Object.assign(new AbortController(), {target:endpoint});
   registry[slot]=ctl;
   let start: [number, number] | null = null;
   let badge: HTMLSpanElement | null = null;
@@ -15,7 +18,7 @@
     if (document.fullscreenElement || getSelection()?.toString() || document.designMode==='on') return true;
     if ([document.documentElement,document.body].some(n=>n && n.scrollWidth>n.clientWidth+2)) return true;
     return e.composedPath().some(n=>n instanceof HTMLElement && (n.isContentEditable ||
-      n.matches('input,textarea,select,canvas,iframe,[role="slider"]') ||
+      n.matches('input,textarea,select,canvas,iframe,[role="slider"],[role="listbox"],[role="combobox"],[role="menu"],:popover-open') ||
       n.scrollWidth>n.clientWidth+2 && /auto|scroll|overlay/.test(getComputedStyle(n).overflowX)));
   };
   const mark=()=>{
@@ -23,7 +26,7 @@
       badge=document.createElement('span');
       badge.textContent='×';
       badge.setAttribute('aria-hidden','true');
-      badge.style.cssText='all:initial!important;position:fixed!important;left:12px!important;top:45%!important;z-index:2147483646!important;pointer-events:none!important;padding:5px 12px!important;border-radius:20px!important;color:white!important;background:#333a!important;font:22px system-ui!important;';
+      badge.style.cssText='all:initial!important;position:fixed!important;left:12px!important;top:45%!important;z-index:2147483646!important;pointer-events:none!important;' + BROWSER_HINT_STYLE;
       document.documentElement.append(badge);
     }
   };

@@ -46,18 +46,12 @@ unsafe extern "system" fn pane_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
             CLOSE => "×",
             _ => return LRESULT(0),
         };
-        let dark = GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0;
+        let p = native_bubbles::palette();
         let pressed = draw.itemState.0 & (ODS_SELECTED.0 | ODS_HOTLIGHT.0) != 0;
-        let bg = match (dark, pressed) {
-            (true, true) => 0x454545,
-            (true, false) => 0x282828,
-            (false, true) => 0xe6e6e6,
-            (false, false) => 0xfafafa,
-        };
-        SetDCBrushColor(draw.hDC, COLORREF(bg));
+        SetDCBrushColor(draw.hDC, if pressed { p.hover } else { p.background });
         FillRect(draw.hDC, &draw.rcItem, HBRUSH(GetStockObject(DC_BRUSH).0));
         SetBkMode(draw.hDC, TRANSPARENT);
-        SetTextColor(draw.hDC, COLORREF(if dark { 0xe5e5e5 } else { 0x424242 }));
+        SetTextColor(draw.hDC, if pressed { p.hover_text } else { p.text });
         let font = SendMessageW(draw.hwndItem, WM_GETFONT, None, None);
         let previous = SelectObject(draw.hDC, HGDIOBJ(font.0 as _));
         let mut bounds = draw.rcItem;
@@ -74,22 +68,6 @@ unsafe extern "system" fn pane_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
             let _ = DrawFocusRect(draw.hDC, &bounds);
         }
         return LRESULT(1);
-    }
-    if matches!(message, WM_ERASEBKGND | WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT) {
-        let dark = GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0;
-        let bg = COLORREF(if dark { 0x282828 } else { 0xfafafa });
-        let dc = HDC(wp.0 as _);
-        SetDCBrushColor(dc, bg);
-        let brush = GetStockObject(DC_BRUSH);
-        if message == WM_ERASEBKGND {
-            let mut bounds = RECT::default();
-            let _ = GetClientRect(hwnd, &mut bounds);
-            FillRect(dc, &bounds, HBRUSH(brush.0));
-            return LRESULT(1);
-        }
-        SetBkColor(dc, bg);
-        SetTextColor(dc, COLORREF(if dark { 0xffffff } else { 0x171717 }));
-        return LRESULT(brush.0 as isize);
     }
     DefWindowProcW(hwnd, message, wp, lp)
 }
@@ -165,6 +143,7 @@ impl Panel {
             Some(instance),
             None,
         )?;
+        native_bubbles::attach(hwnd, native_bubbles::Role::Panel);
         let mut panel = Self {
             owner,
             hwnd,
@@ -192,6 +171,7 @@ impl Panel {
                 Some(instance),
                 None,
             )?;
+            native_buttons::attach(control, true);
             dpi::assign_font(control, app.font);
             Ok(control)
         };
@@ -658,16 +638,13 @@ impl App {
                             label,
                         )?;
                     }
-                    Ok(TrackPopupMenu(
+                    menu_appearance::track(
                         menu,
                         TPM_RETURNCMD | TPM_RIGHTALIGN,
                         pos.right,
                         pos.bottom,
-                        None,
                         self.hwnd,
-                        None,
                     )
-                    .0)
                 })();
                 let _ = DestroyMenu(menu);
                 match picked? {

@@ -1,0 +1,10 @@
+color-scheme: light dark !important;
+background: Canvas !important;
+color: CanvasText !important;
+border: 1px solid ButtonBorder !important;
+border-radius: 12px !important;
+box-shadow: 0 2px 8px rgb(0 0 0 / 22%) !important;
+padding: 6px 12px !important;
+font: 13px/1.45 "Segoe UI", system-ui, sans-serif !important;
+text-align: center !important;
+pointer-events: none !important;

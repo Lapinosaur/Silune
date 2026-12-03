@@ -28,6 +28,8 @@ pub enum Item {
     FindOpen,
     Sleep,
     Pace,
+    SleepPressure,
+    SleepBattery,
     DimSleep,
     Lifetime,
     PinHome,
@@ -43,10 +45,12 @@ pub enum Item {
     SwipeClose,
     OneWindow,
     Spaces,
+    InternalTabs,
     ArcSetup,
     ImportHtml,
     ExportHtml,
     EditRoutes,
+    SleepExceptions,
     ExportSpaces,
     ImportSpaces,
 }
@@ -75,6 +79,8 @@ const ITEMS: &[Item] = &[
     Item::FindOpen,
     Item::Sleep,
     Item::Pace,
+    Item::SleepPressure,
+    Item::SleepBattery,
     Item::DimSleep,
     Item::Lifetime,
     Item::PinHome,
@@ -90,6 +96,21 @@ const ITEMS: &[Item] = &[
     Item::SwipeClose,
     Item::OneWindow,
     Item::Spaces,
+    Item::InternalTabs,
+];
+pub(crate) const INTERNAL_TAB_CHOICES: [&str; 3] = [
+    "Ask each time",
+    "Switch to the open tab",
+    "Open another tab",
+];
+// Keep the first three slots compatible with existing profiles.
+pub(crate) const SLEEP_DELAYS: [(u64, &str); 6] = [
+    (30, "30 minutes"),
+    (10, "10 minutes"),
+    (120, "2 hours"),
+    (1, "1 minute"),
+    (5, "5 minutes"),
+    (60, "1 hour"),
 ];
 const PLACES: [&str; 3] = ["Beside this tab", "At the beginning", "At the end"];
 pub const SCHEMA: &str =
@@ -97,7 +118,7 @@ pub const SCHEMA: &str =
 pub struct State {
     pub undo: Option<undo_tab::Undo>,
     pub cycle: tab_cycle::Cycle,
-    pub folder_card: Option<(usize, f32)>,
+    pub folder_card: Option<crate::folder_peek::Panel>,
     pub shelves: pin_rows::Shelves,
     values: [u8; ITEMS.len()],
     recent: Vec<u64>,
@@ -122,6 +143,19 @@ impl Default for State {
     }
 }
 impl Item {
+    fn default_value(self) -> u8 {
+        u8::from(matches!(
+            self,
+            Self::Sleep
+                | Self::SleepPressure
+                | Self::SleepBattery
+                | Self::SwipeClose
+                | Self::FrontBeside
+                | Self::OneWindow
+                | Self::CycleKeys
+                | Self::UndoClose
+        ))
+    }
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Shapes => "hiding.shapes",
@@ -148,6 +182,9 @@ impl Item {
             Self::TabNumbers => "tabs.shortcuts",
             Self::Sleep => "tabs.sleep",
             Self::Pace => "tabs.sleep.pace",
+            Self::SleepPressure => "tabs.sleep.memory",
+            Self::SleepBattery => "tabs.sleep.battery",
+            Self::SleepExceptions => "tabs.sleep.exceptions",
             Self::DimSleep => "tabs.sleep.dim",
             Self::Lifetime => "tabs.close.after",
             Self::Routes => "spaces.links",
@@ -162,6 +199,7 @@ impl Item {
             Self::ImportSpaces => "general.import",
             Self::ExportSpaces => "general.exportSpaces",
             Self::ConfirmQuit => "quit.confirm",
+            Self::InternalTabs => "tabs.internalPage",
             Self::NewTabPosition => "tabs.newPlace",
             Self::KeepWindow => "tabs.keepWindow",
             Self::CloseGoesBack => "tabs.closeGoesBack",
@@ -172,7 +210,8 @@ impl Item {
     }
     fn count(self) -> u8 {
         match self {
-            Self::NewTabPosition | Self::Pace => 3,
+            Self::NewTabPosition | Self::InternalTabs => 3,
+            Self::Pace => SLEEP_DELAYS.len() as u8,
             Self::Lifetime => 5,
             _ => 2,
         }
@@ -202,12 +241,15 @@ impl Item {
             Self::CycleKeys => "Keys in the tab switcher",
             Self::TabNumbers => "Show tab numbers while Ctrl is held",
             Self::Sleep => "Sleep tabs you are not using",
-            Self::Pace => "How soon tabs sleep",
+            Self::Pace => "Sleep inactive tabs after",
+            Self::SleepPressure => "Sleep sooner when memory is low",
+            Self::SleepBattery => "Sleep sooner with energy saver",
+            Self::SleepExceptions => "Sites to keep awake",
             Self::DimSleep => "Dim sleeping tabs",
             Self::Lifetime => "Close tabs left alone",
             Self::Routes => "Send links to a space",
             Self::AskSpace => "Ask which space for external links",
-            Self::Floating => "New tab in a floating field",
+            Self::Floating => "Show the current page behind the new tab field",
             Self::Lazy => "Load background tabs when selected",
             Self::BehindFirst => "Ctrl+Tab goes to a link opened behind",
             Self::NewAfterLast => "Leave a new tab when the last tab closes",
@@ -217,6 +259,7 @@ impl Item {
             Self::ImportSpaces => "Import Search spaces or Arc sidebar",
             Self::ExportSpaces => "Export spaces",
             Self::ConfirmQuit => "Confirm before quitting",
+            Self::InternalTabs => internal_tab_prompt::SETTING_LABEL,
             Self::NewTabPosition => "New tab position",
             Self::KeepWindow => "Keep the window when its last tab closes",
             Self::CloseGoesBack => "Closing a tab goes back to the one before",
@@ -226,18 +269,14 @@ impl Item {
         }
     }
     pub fn value(self, app: &App) -> Value {
+        if self == Self::InternalTabs {
+            return Value::Text(INTERNAL_TAB_CHOICES[app.workspace.number(self)].into());
+        }
         if self == Self::ArcSetup {
-            return Value::Text(if app.can_undo_arc() { "Undo" } else { "Apply" }.into());
+            return Value::Text(app.arc_button().into());
         }
         if self == Self::Pace {
-            return Value::Text(
-                [
-                    "Normal · 30 minutes",
-                    "Sooner · 10 minutes",
-                    "Later · 2 hours",
-                ][app.workspace.number(self)]
-                .into(),
-            );
+            return Value::Text(SLEEP_DELAYS[app.workspace.number(self)].1.into());
         }
         if self == Self::Lifetime {
             return Value::Text(
@@ -246,7 +285,7 @@ impl Item {
                 .into(),
             );
         }
-        if self == Self::EditRoutes {
+        if matches!(self, Self::EditRoutes | Self::SleepExceptions) {
             return Value::Text("Manage…".into());
         }
         if matches!(
@@ -261,6 +300,15 @@ impl Item {
         }
     }
     pub fn enabled(self, app: &App) -> bool {
+        if matches!(self, Self::SleepPressure | Self::SleepBattery | Self::Pace) {
+            return app.workspace.on(Self::Sleep);
+        }
+        if self == Self::SleepExceptions {
+            return app.private_folder.is_none();
+        }
+        if self == Self::ArcSetup {
+            return app.arc_button() != "Set up";
+        }
         if matches!(
             self,
             Self::SpaceButtons
@@ -294,6 +342,9 @@ impl Item {
     pub unsafe fn activate(self, app: &mut App) -> Result<()> {
         if self == Self::ArcSetup {
             return app.arc_preset();
+        }
+        if self == Self::SleepExceptions {
+            return app.manage_sleep_exceptions();
         }
         if self == Self::EditRoutes {
             return app.manage_routes();
@@ -343,11 +394,7 @@ impl State {
             && self.values[item as usize] != 0
     }
     pub fn reload(&mut self, db: &Connection) -> rusqlite::Result<()> {
-        let mut values = [0; ITEMS.len()];
-        values[Item::Sleep as usize] = 1;
-        values[Item::SwipeClose as usize] = 1;
-        values[Item::FrontBeside as usize] = 1;
-        values[Item::OneWindow as usize] = 1;
+        let mut values = std::array::from_fn(|i| ITEMS[i].default_value());
         let mut statement = db.prepare_cached("SELECT key,value FROM workspace_settings")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -370,17 +417,29 @@ impl State {
             rusqlite::params![
                 item.key(),
                 item.count(),
-                if matches!(
-                    item,
-                    Item::Sleep | Item::OneWindow | Item::SwipeClose | Item::FrontBeside
-                ) {
-                    0
-                } else {
-                    1
-                }
+                (item.default_value() + 1) % item.count()
             ],
             |r| r.get(0),
         )?;
+        Ok(())
+    }
+    pub(crate) fn set_internal_tabs(
+        &mut self,
+        db: &Connection,
+        choice: usize,
+    ) -> rusqlite::Result<()> {
+        self.set_choice(db, Item::InternalTabs, choice)
+    }
+    pub(crate) fn set_choice(
+        &mut self,
+        db: &Connection,
+        item: Item,
+        choice: usize,
+    ) -> rusqlite::Result<()> {
+        debug_assert!(choice < item.count() as usize);
+        db.execute("INSERT INTO workspace_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            rusqlite::params![item.key(),choice])?;
+        self.values[item as usize] = choice as u8;
         Ok(())
     }
     pub fn insertion(&self, active: usize, len: usize) -> usize {
@@ -559,7 +618,9 @@ pub(crate) fn fresh_deck(deck: &mut serde_json::Value) {
         .filter(|s| s.len() == 2)
         .and_then(|s| Some([index(&s[0])?, index(&s[1])?]));
     // Preserve every kept tab even when a full row has no room for Home.
-    let active = if kept.len() < 32 {
+    let active = if !kept.is_empty() && kept.iter().all(|tab| tab["pinned"] == true) {
+        index(&deck["active"]).unwrap_or(0)
+    } else if kept.len() < 32 {
         kept.push(serde_json::json!({"url": navigation::HOME}));
         kept.len() - 1
     } else {

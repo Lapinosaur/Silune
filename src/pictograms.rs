@@ -20,8 +20,22 @@ pub(crate) enum Icon {
     Search,
     Profile,
     Folder,
+    Muted,
+    Check,
+    Minimize,
+    Maximize,
+    Restore,
+    WrapRows,
+    SingleRow,
+    DropUp,
+    Image,
+    Swatch,
+    Trash,
+    Angle,
+    Intensity,
+    Upload,
 }
-const ALL: [Icon; 16] = [
+const ALL: [Icon; 30] = [
     Icon::Back,
     Icon::Forward,
     Icon::Reload,
@@ -38,6 +52,20 @@ const ALL: [Icon; 16] = [
     Icon::Search,
     Icon::Profile,
     Icon::Folder,
+    Icon::Muted,
+    Icon::Check,
+    Icon::Minimize,
+    Icon::Maximize,
+    Icon::Restore,
+    Icon::WrapRows,
+    Icon::SingleRow,
+    Icon::DropUp,
+    Icon::Image,
+    Icon::Swatch,
+    Icon::Trash,
+    Icon::Angle,
+    Icon::Intensity,
+    Icon::Upload,
 ];
 
 enum Segment {
@@ -90,6 +118,49 @@ impl Outline {
     unsafe fn draw(&self, icon: Icon) {
         use Segment::{Curve, To};
         match icon {
+            Icon::Upload => {
+                self.path((8., 11.), &[To(8., 2.)], false);
+                self.path((4., 6.), &[To(8., 2.), To(12., 6.)], false);
+                self.path((2., 10.), &[To(2., 14.), To(14., 14.), To(14., 10.)], false);
+            }
+            Icon::Image => {
+                self.box_at(1.5, 2.5, 13., 11., 2.);
+                self.path(
+                    (3., 11.),
+                    &[To(6., 8.), To(8., 10.), To(11., 6.), To(14., 10.)],
+                    false,
+                );
+            }
+            Icon::Swatch => {
+                self.box_at(3., 3., 10., 10., 2.);
+                self.path((4., 11.), &[To(11., 4.)], false);
+            }
+            Icon::Trash => {
+                self.box_at(4.5, 5., 7., 9., 1.);
+                self.path((2.5, 4.), &[To(13.5, 4.)], false);
+                self.path((6., 2.), &[To(10., 2.)], false);
+            }
+            Icon::Angle => self.path((13., 3.), &[To(3., 13.), To(14., 13.)], false),
+            Icon::Intensity => {
+                self.box_at(2., 2., 12., 12., 6.);
+                self.path((8., 2.), &[To(8., 14.)], false);
+            }
+            Icon::Check => self.path((2.4, 8.1), &[To(6.2, 11.6), To(13.7, 4.1)], false),
+            Icon::Muted => {
+                self.path(
+                    (2., 6.),
+                    &[
+                        To(4.7, 6.),
+                        To(8.5, 2.5),
+                        To(8.5, 13.5),
+                        To(4.7, 10.),
+                        To(2., 10.),
+                    ],
+                    true,
+                );
+                self.path((10.5, 6.), &[To(14., 10.)], false);
+                self.path((14., 6.), &[To(10.5, 10.)], false);
+            }
             Icon::Folder => self.path(
                 (1.5, 4.),
                 &[
@@ -119,6 +190,15 @@ impl Outline {
             }
             Icon::Back => self.path((10., 2.5), &[To(4.5, 8.), To(10., 13.5)], false),
             Icon::Forward => self.path((6., 2.5), &[To(11.5, 8.), To(6., 13.5)], false),
+            Icon::SingleRow => {
+                self.box_at(1.3, 4.5, 5.5, 7., 1.3);
+                self.box_at(9., 4.5, 5.7, 7., 1.3);
+            }
+            Icon::WrapRows => {
+                self.path((2., 4.), &[To(14., 4.), To(14., 10.), To(6., 10.)], false);
+                self.path((9., 7.), &[To(6., 10.), To(9., 13.)], false);
+            }
+            Icon::DropUp => self.path((3., 10.), &[To(8., 5.), To(13., 10.)], false),
             Icon::Disclosure => self.path((3., 6.), &[To(8., 11.), To(13., 6.)], false),
             Icon::Reload => {
                 self.path(
@@ -208,13 +288,19 @@ impl Outline {
                 self.path((3.2, 3.2), &[To(12.8, 12.8)], false);
                 self.path((12.8, 3.2), &[To(3.2, 12.8)], false);
             }
+            Icon::Minimize => self.path((2.5, 8.), &[To(13.5, 8.)], false),
+            Icon::Maximize => self.box_at(3., 3., 10., 10., 1.),
+            Icon::Restore => {
+                self.path((5.5, 3.), &[To(13., 3.), To(13., 10.5)], false);
+                self.box_at(2.5, 6., 7.5, 7.5, 0.8);
+            }
         }
     }
 }
 
 pub(super) struct Symbols {
     paths: Vec<ID2D1PathGeometry>,
-    stroke: ID2D1StrokeStyle,
+    pub(super) stroke: ID2D1StrokeStyle,
 }
 impl Symbols {
     pub(super) unsafe fn new(factory: &ID2D1Factory) -> Result<Self> {
@@ -285,7 +371,15 @@ mod tests {
                         && bounds.right <= 16.
                         && bounds.bottom <= 16.
                 );
-                assert!(bounds.right - bounds.left >= 5. && bounds.bottom - bounds.top >= 5.);
+                let minimum_height = if matches!(icon, Icon::Minimize) {
+                    1.
+                } else {
+                    5.
+                };
+                assert!(
+                    bounds.right - bounds.left >= 5.
+                        && bounds.bottom - bounds.top >= minimum_height
+                );
                 assert!(path.ComputeLength(None, 0.05)? > 10.);
             }
         }

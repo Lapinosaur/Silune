@@ -13,6 +13,7 @@ pub enum Item {
     Passkeys,
     Gpc,
     ClickIds,
+    BrowserBookmarks,
     ICloudBookmarks,
     MeetWindow,
     SitePopups,
@@ -446,6 +447,7 @@ impl Item {
             Self::ClickIds => "Remove click trackers from links",
             Self::EscapeTwice => "Press Esc twice to leave full screen",
             Self::SeparateFullscreen => "Keep the browser available during full screen",
+            Self::BrowserBookmarks => "Import Chrome or Edge bookmarks",
             Self::ICloudBookmarks => "Import iCloud bookmarks from a browser",
             Self::MeetWindow => "Use a floating window for Google Meet call controls",
             Self::SitePopups => "Open sized pop-ups in small windows",
@@ -489,7 +491,7 @@ impl Item {
             Self::ClickIds => Toggle(p.click_ids || app.private_folder.is_some()),
             Self::EscapeTwice => Toggle(p.escape_twice),
             Self::SeparateFullscreen => Toggle(p.separate_fullscreen),
-            Self::ICloudBookmarks => Text("Import…".into()),
+            Self::BrowserBookmarks | Self::ICloudBookmarks => Text("Import…".into()),
             Self::MeetWindow => Toggle(p.meet_window),
             Self::SitePopups => Toggle(p.site_popups),
             Self::AutoFloat => Text(
@@ -527,7 +529,9 @@ impl Item {
     pub fn enabled(self, app: &App) -> bool {
         match self {
             Self::MeetWindow => app.browser_options.get().site_popups,
-            Self::ICloudBookmarks => app.private_folder.is_none() && app.icloud_import.is_none(),
+            Self::BrowserBookmarks | Self::ICloudBookmarks => {
+                app.private_folder.is_none() && app.bookmark_import.is_none()
+            }
             Self::Passkeys
             | Self::EngineSuggest
             | Self::TopSuggestion
@@ -570,7 +574,12 @@ impl Item {
             Self::SeparateFullscreen => {
                 app.persist_browser_option("separate_fullscreen", i32::from(!p.separate_fullscreen))
             }
-            Self::ICloudBookmarks => app.import_icloud_bookmarks(x, y),
+            Self::BrowserBookmarks => {
+                app.import_browser_bookmarks(x, y, browser_bookmarks::SourceKind::Browser)
+            }
+            Self::ICloudBookmarks => {
+                app.import_browser_bookmarks(x, y, browser_bookmarks::SourceKind::ICloud)
+            }
             Self::MeetWindow => {
                 app.persist_browser_option("meet_window", i32::from(!p.meet_window))
             }
@@ -633,7 +642,7 @@ impl Item {
                 NameTarget::StoreExtension,
                 "Paste a Chrome Web Store link or extension ID",
             ),
-            Self::ExtensionActions => app.extension_actions(),
+            Self::ExtensionActions => app.extension_actions_at(x, y),
             Self::ClearHistory => app.confirm_clear_profile_data(0),
             Self::ClearCookies => app.confirm_clear_profile_data(1),
             Self::ClearCache => app.confirm_clear_profile_data(2),

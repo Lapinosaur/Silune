@@ -10,6 +10,60 @@ use windows::Win32::{
 pub struct Wallpaper {
     pub bitmap: ID2D1Bitmap1,
     pub encoded: String,
+    pub thumbnail: Thumbnail,
+}
+
+// Keep a small crop for native menus alongside the device bitmap used by Settings.
+#[derive(Clone)]
+pub(crate) struct Thumbnail {
+    pub bitmap: ID2D1Bitmap1,
+    pixels: Rc<[u8]>,
+}
+impl Thumbnail {
+    const WIDTH: usize = 104;
+    const HEIGHT: usize = 64;
+
+    unsafe fn new(
+        factory: &IWICImagingFactory,
+        source: &IWICFormatConverter,
+        bitmap: &ID2D1Bitmap1,
+    ) -> Result<Self> {
+        let (mut width, mut height) = (0, 0);
+        source.GetSize(&mut width, &mut height)?;
+        let ratio = (width as f64 / Self::WIDTH as f64).min(height as f64 / Self::HEIGHT as f64);
+        let w = (Self::WIDTH as f64 * ratio).round().max(1.) as i32;
+        let h = (Self::HEIGHT as f64 * ratio).round().max(1.) as i32;
+        let clip = factory.CreateBitmapClipper()?;
+        clip.Initialize(
+            source,
+            &WICRect {
+                X: (width as i32 - w) / 2,
+                Y: (height as i32 - h) / 2,
+                Width: w,
+                Height: h,
+            },
+        )?;
+        let scaled = factory.CreateBitmapScaler()?;
+        scaled.Initialize(
+            &clip,
+            Self::WIDTH as u32,
+            Self::HEIGHT as u32,
+            WICBitmapInterpolationModeFant,
+        )?;
+        let mut pixels = vec![0; Self::WIDTH * Self::HEIGHT * 4];
+        scaled.CopyPixels(std::ptr::null(), (Self::WIDTH * 4) as u32, &mut pixels)?;
+        Ok(Self {
+            bitmap: bitmap.clone(),
+            pixels: pixels.into(),
+        })
+    }
+
+    pub(crate) fn rgb_at(&self, x: f32, y: f32) -> u32 {
+        let x = ((x * Self::WIDTH as f32) as usize).min(Self::WIDTH - 1);
+        let y = ((y * Self::HEIGHT as f32) as usize).min(Self::HEIGHT - 1);
+        let i = 4 * (y * Self::WIDTH + x);
+        u32::from_le_bytes([self.pixels[i], self.pixels[i + 1], self.pixels[i + 2], 0])
+    }
 }
 
 unsafe fn factory() -> Result<IWICImagingFactory> {
@@ -103,6 +157,7 @@ impl App {
             .context
             .CreateBitmapFromWicBitmap(&converter, None)?;
         Ok(Wallpaper {
+            thumbnail: Thumbnail::new(&factory, &converter, &bitmap)?,
             bitmap,
             encoded: STANDARD.encode(bytes),
         })
@@ -127,7 +182,7 @@ impl App {
             .optional()
             .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         self.wallpaper = bytes.and_then(|v| self.decode_wallpaper(&v).ok());
-        if self.wallpaper.is_none() {
+        if self.wallpaper.is_none() && self.preferences.background == home::IMAGE {
             self.preferences.background = 0;
         }
         Ok(())

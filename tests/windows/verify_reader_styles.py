@@ -14,7 +14,7 @@ from verify_browser_controls import application
 from verify_link_preview import user, wait, windows
 
 
-def run(exe, observe=None):
+def run(exe, observe=None, observe_reader=None):
     checks = {}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
@@ -42,7 +42,21 @@ def run(exe, observe=None):
             def fixture(route):
                 url=route.request.url
                 requested.append(url)
-                if url.endswith("/guide.md"):
+                if url.endswith("/media.md"):
+                    route.fulfill(status=404,body="No publisher copy")
+                elif url.endswith("/media"):
+                    para="<p>"+"The city library keeps its maps and journals together. "*12+"</p>"
+                    story="""<iframe title="Player" src="about:blank" data-src="https://player.vimeo.com/video/1"></iframe>
+                    <iframe title="Chart" src="about:blank#loading" style="height:260px;border:0" data-src="https://datawrapper.dwcdn.net/probe/"></iframe>
+                    <iframe title="Placeholder" src="about:blank#flourish-chart"></iframe>
+                    <iframe title="Widget" data-src="https://widget.example.test/?name=vimeo"></iframe>
+                    <video id="ordinary" autoplay muted preload="none"><source src="/reader-film.mp4" type="video/mp4"></video>
+                    <video src="blob:unused" autoplay><source src="/reader-film.mp4"></video>
+                    <video src="blob:unused" preload="none"><source src="/reader-film.mp4"></video>"""
+                    route.fulfill(content_type="text/html",body="<title>Local article</title><article><h1>Local article</h1>"+para+story+para+"</article>")
+                elif url.endswith("/reader-film.mp4"):
+                    route.fulfill(status=404,body="")
+                elif url.endswith("/guide.md"):
                     route.fulfill(content_type="text/markdown", body="""---
 title: "Field guide"
 ---
@@ -68,6 +82,8 @@ title: "Field guide"
                     html="<link rel='alternate' type='text/markdown' href='/reader.md'>" if url.endswith('/named') else ""
                     route.fulfill(content_type="text/html",body=html+"<title>Source page</title><main><h1>Source page</h1><p>Introductory page.</p></main>")
             context.route("https://*.example.test/**",fixture)
+            for domain in ["player.vimeo.com","datawrapper.dwcdn.net"]:
+                context.route("https://"+domain+"/**",lambda route:route.fulfill(content_type="text/html",body="<title>Local fixture</title>"))
             page.goto("https://www.style.example.test/named")
             def command(text):
                 edit=shortcut(hwnd,"L",lambda:next(iter(windows(proc.pid,"Edit",hwnd)),None))
@@ -110,6 +126,12 @@ title: "Field guide"
             look=page.get_by_label("Reading appearance")
             look.select_option("dark")
             assert page.locator("dialog > div").get_attribute("data-office-look")=="dark"
+            assert look.evaluate("node=>getComputedStyle(node).colorScheme")=="dark"
+            assert look.evaluate("node=>getComputedStyle(node).getPropertyValue('--r-ground').trim()")=="#1c1c1c"
+            look.select_option("light")
+            assert look.evaluate("node=>getComputedStyle(node).colorScheme")=="light"
+            if observe_reader:
+                observe_reader(look)
             page.get_by_role("button",name="Exit reading mode").click()
             assert page.title()=="Source page"
             checks["reader_appearance_and_exit"]=True
@@ -137,6 +159,24 @@ title: "Field guide"
             page.wait_for_function("getComputedStyle(document.body).getPropertyValue('--fixture').trim()===''")
             with sqlite3.connect(dbpath) as db:assert not db.execute("SELECT 1 FROM site_styles").fetchone()
             checks["clear_and_done_flush_latest_edit"]=True
+            page.goto("https://style.example.test/media")
+            command(">Reader")
+            article=page.locator("dialog #office-reader")
+            article.wait_for()
+            assert article.locator('iframe[title="Player"]').get_attribute("src")=="https://player.vimeo.com/video/1"
+            assert article.locator("iframe.office-chart").evaluate("f => f.getBoundingClientRect().height") == 260
+            assert article.locator("iframe").count()==2
+            playback = article.locator("video").evaluate_all(
+                "items => items.map(v => [v.controls, v.autoplay, v.preload, v.getAttribute('src')])"
+            )
+            stream = "https://style.example.test/reader-film.mp4"
+            assert playback == [
+                [True, False, "none", None],
+                [True, False, "metadata", stream],
+                [True, False, "none", stream],
+            ], playback
+            assert page.locator("article > video").first.evaluate("v => v.autoplay")
+            checks["embedded_media_preview_preserves_source_and_chart_height"]=True
     return checks
 
 if __name__=="__main__":

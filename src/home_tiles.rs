@@ -143,7 +143,7 @@ impl App {
             && self.site_search.active.is_none()
             && self.switcher.is_none()
             && self.name_target.is_none()
-            && self.current().is_some_and(|t| t.url == navigation::HOME)
+            && (self.new_tab_draft() || self.current().is_some_and(|t| t.url == navigation::HOME))
             && unsafe { GetWindowTextLengthW(self.edit) == 0 }
     }
     pub(crate) unsafe fn tile_menu(&mut self, i: usize, x: f32, y: f32) -> Result<()> {

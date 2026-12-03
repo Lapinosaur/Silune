@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -41,8 +42,16 @@ def menu(pid, hwnd, prefix, choose=True):
     enabled = not (user.GetMenuState(handle, i, 0x400) & 3)
     if choose:
         assert enabled, prefix
-        user.SendMessageW(popup,0x1e5,i,0)
-        user.PostMessageW(hwnd,0x100,13,1)
+        # Activate the actual menu item even on a non-input desktop. A posted
+        # Enter can instead go to the focused Settings field or remain unhandled.
+        bounds = wintypes.RECT()
+        assert user.GetMenuItemRect(0, handle, i, ctypes.byref(bounds))
+        x = (bounds.left + bounds.right) // 2
+        y = (bounds.top + bounds.bottom) // 2
+        point = ((y & 0xffff) << 16) | (x & 0xffff)
+        mn_button_down, mn_button_up = 0x01ed, 0x01ef
+        user.SendMessageW(popup, mn_button_down, i, point)
+        assert user.PostMessageW(popup, mn_button_up, i, point)
     return enabled
 
 

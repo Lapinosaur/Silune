@@ -388,40 +388,66 @@ impl App {
         site: String,
         done: impl FnOnce(Result<Vec<COREWEBVIEW2_PERMISSION_STATE>>) + 'static,
     ) -> Result<()> {
-        self.profile()?
-            .cast::<ICoreWebView2Profile4>()?
-            .GetNonDefaultPermissionSettings(
-                &GetNonDefaultPermissionSettingsCompletedHandler::create(Box::new(
-                    move |status, list| {
-                        let snapshot = (|| {
-                            status?;
-                            let list = list.ok_or_else(|| Error::from(E_POINTER))?;
-                            let mut states =
-                                vec![COREWEBVIEW2_PERMISSION_STATE_DEFAULT; KINDS.len()];
-                            let mut count = 0;
-                            list.Count(&mut count)?;
-                            for i in 0..count {
-                                let entry = list.GetValueAtIndex(i)?;
-                                if origin(&browser::take_string(|p| entry.PermissionOrigin(p))?)
-                                    .as_deref()
-                                    != Some(&site)
-                                {
-                                    continue;
-                                }
-                                let mut kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
-                                entry.PermissionKind(&mut kind)?;
-                                if let Some(index) = KINDS.iter().position(|k| k.1 == kind) {
-                                    entry.PermissionState(&mut states[index])?;
-                                }
-                            }
-                            Ok(states)
-                        })();
-                        done(snapshot);
-                        Ok(())
-                    },
-                )),
-            )
+        read_profile_permissions(&self.profile()?, site, done)
     }
+}
+
+unsafe fn read_profile_permissions(
+    profile: &ICoreWebView2Profile,
+    site: String,
+    done: impl FnOnce(Result<Vec<COREWEBVIEW2_PERMISSION_STATE>>) + 'static,
+) -> Result<()> {
+    profile
+        .cast::<ICoreWebView2Profile4>()?
+        .GetNonDefaultPermissionSettings(&GetNonDefaultPermissionSettingsCompletedHandler::create(
+            Box::new(move |status, list| {
+                let snapshot = (|| {
+                    status?;
+                    let list = list.ok_or_else(|| Error::from(E_POINTER))?;
+                    let mut states = vec![COREWEBVIEW2_PERMISSION_STATE_DEFAULT; KINDS.len()];
+                    let mut count = 0;
+                    list.Count(&mut count)?;
+                    for i in 0..count {
+                        let entry = list.GetValueAtIndex(i)?;
+                        if origin(&browser::take_string(|p| entry.PermissionOrigin(p))?).as_deref()
+                            != Some(&site)
+                        {
+                            continue;
+                        }
+                        let mut kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+                        entry.PermissionKind(&mut kind)?;
+                        if let Some(index) = KINDS.iter().position(|k| k.1 == kind) {
+                            entry.PermissionState(&mut states[index])?;
+                        }
+                    }
+                    Ok(states)
+                })();
+                done(snapshot);
+                Ok(())
+            }),
+        ))
+}
+
+pub(crate) unsafe fn check_pin_notifications(
+    web: &ICoreWebView2,
+    done: impl FnOnce(Option<bool>) + 'static,
+) -> Result<()> {
+    let Some(site) = origin(&browser::take_string(|out| web.Source(out))?) else {
+        return Ok(());
+    };
+    let profile = web.cast::<ICoreWebView2_13>()?.Profile()?;
+    read_profile_permissions(&profile, site, move |states| {
+        let granted = states.ok().and_then(|states| {
+            KINDS.iter().zip(states).find_map(|((_, kind), state)| {
+                (*kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS)
+                    .then_some(state == COREWEBVIEW2_PERMISSION_STATE_ALLOW)
+            })
+        });
+        done(granted);
+    })
+}
+
+impl App {
     pub(crate) unsafe fn select_site_permission(&self, list: Choices) -> Result<()> {
         if self.settings_open.then_some(self.settings_page) != list.from_settings
             || self.current().map(|t| t.id) != Some(list.tab)
@@ -515,7 +541,7 @@ impl App {
         }
         self.choose_items(x, y, items.into_iter())
     }
-    unsafe fn write_site_permission(
+    pub(crate) unsafe fn write_site_permission(
         &self,
         site: &str,
         kind: COREWEBVIEW2_PERMISSION_KIND,

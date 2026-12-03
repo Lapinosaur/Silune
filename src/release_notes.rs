@@ -80,13 +80,13 @@ pub fn document(style: &str) -> String {
         ("02","Native frame and scrolling","Windows material selection, tab navigation and smooth HTML scrolling became available."),
         ("01","First Windows prototype","The first lightweight Windows prototype paired a native frame with the shared WebView2 runtime."),
     ];
-    let mut out=format!("<!doctype html><html lang=en><meta charset=utf-8><title>Release notes</title><style>{}</style><style id=aeris-control-style>{style}</style><body class=library><h1>Release notes</h1><main>",include_str!("internal-pages.css"));
+    let mut out=format!("<!doctype html><html lang=en><meta charset=utf-8><title>Release notes</title><style>{}</style><style id=aeris-control-style>{style}</style><body class=library><h1>Release notes</h1><main>",crate::components::INTERNAL_PAGE_CSS);
     out.push_str(&format!("<section><h2>Build {BUILD} · Highlights</h2><p>The Windows browser is now called Silune. Your existing profiles, bookmarks and saved settings carry over.</p>"));
     for item in Highlight::CURRENT {
         out.push_str(&format!(
             "<h3>{}</h3><p>{}</p>",
             library::escape(item.title()),
-            library::escape(item.description())
+            library::escape(item.description()).replace("Ctrl+L",r#"<button data-silune-keys="Ctrl+L" data-tip="Press these keys to open the address field.">Ctrl+L</button>"#)
         ));
     }
     out.push_str("</section>");
@@ -95,7 +95,9 @@ pub fn document(style: &str) -> String {
             "<section><h2>Build {n} · {title}</h2><p>{detail}</p></section>"
         ));
     }
-    out.push_str("</main></body></html>");
+    out.push_str("</main>");
+    keycaps::install_html(&mut out);
+    out.push_str("</body></html>");
     out
 }
 impl App {

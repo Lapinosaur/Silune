@@ -1,0 +1,196 @@
+:root {
+    --space: 4px;
+    --gap: calc(2 * var(--space));
+    --card-inline: calc(6 * var(--space));
+    --control-inline: calc(var(--card-inline) / 2);
+    --control-block: calc(3 * var(--space));
+    --control-radius: 10px;
+    --hover: var(--page-hover, color-mix(in srgb, CanvasText 12%, Canvas));
+    --pressed: var(--page-selected, color-mix(in srgb, CanvasText 22%, Canvas));
+    color: var(--page-ink, CanvasText);
+    background-color: var(--page-ground, Canvas);
+    accent-color: var(--page-accent, AccentColor);
+    font: 15px "Segoe UI", sans-serif;
+    color-scheme: light dark;
+}
+* { box-sizing: border-box; }
+a, input, summary {
+    border-radius: var(--control-radius);
+    color: inherit;
+    font: inherit;
+}
+a, input {
+    padding-block: var(--control-block);
+    padding-inline: var(--control-inline);
+}
+a { display: block; text-decoration: none; }
+@media (hover:hover) {
+    a:hover, summary:hover { background: var(--hover); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--page-ink, CanvasText) 26%, transparent); }
+}
+a:active, summary:active { background: var(--pressed); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--page-ink, CanvasText) 50%, transparent); }
+
+[hidden] { display: none !important; }
+.library {
+    max-width: 640px;
+    margin: 8vh auto;
+    padding: var(--card-inline);
+}
+.library h1 { font-size: 24px; font-weight: 550; }
+.library input { width: 100%; border: 1px solid var(--page-edge, GrayText); background: var(--page-surface, Canvas); }
+@media (hover: hover) {
+    .library input:enabled:hover { border-color: var(--page-ink, CanvasText); box-shadow: inset 0 0 0 1px var(--page-ink, CanvasText); }
+}
+.library small { display: block; color: var(--page-muted, GrayText); overflow-wrap: anywhere; }
+.library summary { padding-block: var(--gap); }
+.home-tiles {
+    max-width: 560px;
+    margin: 48vh auto 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(86px, 100%), 1fr));
+    gap: var(--gap);
+}
+.home-tiles a {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: center;
+    font-size: 13px;
+}
+.home-tiles a:not(:hover):not(:active) { background: color-mix(in srgb, var(--page-surface, Canvas) 76%, transparent); }
+@media (forced-colors: active) {
+    .library input:enabled:hover { border-color: Highlight; }
+    .home-tiles a { border: 1px solid LinkText; }
+    :is(a,summary):is(:hover,:active,:focus-visible) { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+
+/* Keep the native input's keyboard, label and accessibility behavior. */
+input.choice-mark {
+    --mark-fill: var(--page-surface, Canvas);
+    --mark-edge: var(--page-edge, GrayText);
+    --mark-accent: var(--page-accent, AccentColor);
+    --mark-on-accent: var(--page-on-accent, HighlightText);
+    appearance: none;
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    vertical-align: middle;
+}
+.choice-mark::before, .choice-mark::after { content: ""; grid-area: 1 / 1; pointer-events: none; }
+.choice-mark::before {
+    width: 17px;
+    height: 17px;
+    background: var(--mark-fill);
+    border: 1.5px solid var(--mark-edge);
+    border-radius: 5px;
+}
+.choice-mark:checked::before, .choice-mark:indeterminate::before {
+    border-color: var(--mark-accent);
+    background: var(--mark-accent);
+}
+.choice-mark[type=checkbox]:checked::after {
+    width: 10px;
+    height: 6px;
+    border-inline-start: 2px solid var(--mark-on-accent);
+    border-bottom: 2px solid var(--mark-on-accent);
+    transform: translateY(-1px) rotate(-45deg);
+}
+.choice-mark[type=checkbox]:indeterminate::after {
+    width: 9px;
+    height: 2px;
+    border: 0;
+    border-radius: 2px;
+    background: var(--mark-on-accent);
+    transform: none;
+}
+.choice-mark[type=radio]::before { border-radius: 50%; }
+.choice-mark[type=radio]:checked::after { width: 7px; height: 7px; border-radius: 50%; background: var(--mark-on-accent); }
+@media (hover:hover) {
+    input.choice-mark:enabled:hover { background: color-mix(in srgb,var(--mark-accent) 16%,transparent); }
+    .choice-mark:enabled:hover::before { border-color: var(--mark-accent); }
+}
+input.choice-mark:enabled:active { background: color-mix(in srgb,var(--mark-accent) 28%,transparent); }
+input.choice-mark { --control-focus: var(--mark-accent); --control-focus-offset: 1px; }
+@media (forced-colors:active) {
+    input.choice-mark {
+        forced-color-adjust: none;
+        --mark-fill: Canvas;
+        --mark-edge: ButtonText;
+        --mark-accent: Highlight;
+        --mark-on-accent: HighlightText;
+    }
+    input.choice-mark:enabled:hover { outline: 1px solid Highlight; }
+    input.choice-mark:disabled { --mark-edge: GrayText; --mark-accent: GrayText; --mark-on-accent: Canvas; opacity: 1; }
+}
+
+.library.collection {
+    --collection-ink: var(--option-ink);
+    --collection-surface: color-mix(in srgb, var(--option-surface) 68%, var(--page-ground, Canvas));
+    --collection-muted: color-mix(in srgb, var(--collection-ink) 68%, var(--collection-surface));
+    --collection-line: color-mix(in srgb, var(--collection-ink) 14%, var(--collection-surface));
+    --control-accent: var(--page-accent, AccentColor);
+    --control-focus: var(--control-accent);
+    width: min(100%, 62rem);
+    max-width: none;
+    margin: clamp(16px, 5vh, 44px) auto;
+    padding: var(--gap) clamp(14px, 4vw, 48px);
+    color: var(--collection-ink);
+    background: var(--page-ground, Canvas);
+}
+.collection-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--card-inline);
+    flex-wrap: wrap;
+    margin-block-end: var(--card-inline);
+}
+.collection-heading h1 { margin: 0; font-weight: 600; line-height: 1.25; }
+.collection-heading .shortcut-field { flex: 0 1 22rem; min-inline-size: min(100%, 12rem); }
+.collection-heading .shortcut-field::before {
+    content: "\e721" / "";
+    position: absolute;
+    pointer-events: none;
+    inset-inline-start: var(--control-inline);
+    inset-block-start: 50%;
+    transform: translateY(-50%);
+    font: 15px/1 "Segoe Fluent Icons", "Segoe MDL2 Assets";
+    color: var(--collection-muted);
+}
+.collection-heading input[type=search] {
+    padding-inline-start: calc(var(--control-inline) + 23px);
+    border-color: var(--collection-line);
+    background: var(--collection-surface);
+}
+.collection-list:not(:empty) {
+    background: var(--collection-surface);
+    border: 1px solid var(--collection-line);
+    border-radius: var(--control-radius);
+}
+@media (max-width: 640px) {
+    .collection-heading .shortcut-field { flex-grow: 1; }
+}
+@media (forced-colors: active) {
+    .library.collection { --collection-ink: CanvasText; --collection-muted: CanvasText; --collection-line: ButtonBorder; --control-focus: Highlight; }
+}
+
+.collection-list > :first-child { border-start-start-radius: inherit; border-start-end-radius: inherit; }
+.collection-list > :last-child { border-end-start-radius: inherit; border-end-end-radius: inherit; }
+.collection-list > * + * { border-block-start: 1px solid var(--collection-line); }
+
+@media (hover: hover) {
+    .collection-list > :hover { background-color: var(--option-hover); }
+}
+
+.collection-list > * {
+    display: grid;
+    align-items: center;
+}
+.collection-list strong { font-size: .94rem; font-weight: 600; }
+.collection-list small { font-size: .8rem; line-height: 1.5; color: var(--collection-muted); }

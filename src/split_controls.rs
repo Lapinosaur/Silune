@@ -63,32 +63,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             else {
                 return LRESULT(0);
             };
-            let dark = GetWindowLongPtrW(draw.hwndItem, GWLP_USERDATA) != 0;
+            let p = native_bubbles::palette();
             let hot = draw.itemState.0 & (ODS_HOTLIGHT.0 | ODS_SELECTED.0) != 0;
             let disabled = draw.itemState.0 & ODS_DISABLED.0 != 0;
-            let bg = if dark {
-                if hot {
-                    0x565656
-                } else {
-                    0x353535
-                }
-            } else if hot {
-                0xe2e2e2
-            } else {
-                0xf7f7f7
-            };
-            SetDCBrushColor(draw.hDC, COLORREF(bg));
+            SetDCBrushColor(draw.hDC, if hot { p.hover } else { p.background });
             FillRect(draw.hDC, &draw.rcItem, HBRUSH(GetStockObject(DC_BRUSH).0));
             SetBkMode(draw.hDC, TRANSPARENT);
             SetTextColor(
                 draw.hDC,
-                COLORREF(if disabled {
-                    0x999999
-                } else if dark {
-                    0xffffff
+                if disabled {
+                    p.secondary
+                } else if hot {
+                    p.hover_text
                 } else {
-                    0x252525
-                }),
+                    p.text
+                },
             );
             let old = SelectObject(
                 draw.hDC,
@@ -137,6 +126,7 @@ impl Capsule {
             Some(inst),
             None,
         )?;
+        native_bubbles::attach(hwnd, native_bubbles::Role::Panel);
         let mut buttons = Vec::new();
         for (i, label) in NAMES.iter().enumerate() {
             buttons.push(CreateWindowExW(
@@ -153,6 +143,7 @@ impl Capsule {
                 Some(inst),
                 None,
             )?);
+            native_buttons::attach(*buttons.last().unwrap(), true);
         }
         Ok(Self {
             hwnd,

@@ -5,32 +5,63 @@ mod bookmark_menu;
 mod bookmarks_html;
 mod browser;
 mod browser_settings;
+mod choice_mark;
 mod chrome_lines;
 mod components;
 mod contact_fill;
 mod crx;
 mod desktop_settings;
+mod dev_reload;
+mod download_encoding;
+mod download_original;
 mod download_panel;
 mod download_panel_smoke;
 mod download_shelf;
 mod downloads;
+mod drag_card;
+mod drop_preview;
 mod floating_video;
+mod folder_peek;
+mod footer_menu;
+mod internal_tab_prompt;
+mod internal_tabs;
 mod link_placement;
+mod local_document;
 mod media_chrome;
+mod media_encoder;
 mod meet_window;
+mod menu_appearance;
+mod native_bubbles;
+mod native_buttons;
+mod native_dialog;
 mod navigation_menu;
+mod option_preview;
 mod package_updates;
 mod pin_rows;
 mod pin_sharing;
 mod portable_updates;
+mod sidebar_playback;
+mod sidebar_resize;
+mod spoiler;
 mod tab_cycle;
+mod tab_drag;
+mod tab_drop;
+mod tab_menu;
+mod tab_motion;
+mod tab_strip;
+mod tab_window;
 mod undo_tab;
+mod update_button;
+mod video_decoder;
+mod video_player;
 mod webmail;
 mod welcome;
 thread_local! {static COMPACT_WINDOW: Cell<bool> = const { Cell::new(false) };}
 mod apple_passwords;
 mod back_swipe;
+mod browser_bookmarks;
 mod closed_window;
+mod compact_window;
 mod developer_mode;
 mod device_link;
 mod dpi;
@@ -49,11 +80,12 @@ mod glance_card;
 mod graphics;
 mod groups;
 mod hidden_items;
+mod history_panel;
 mod home;
 mod home_folder;
 mod home_tiles;
 mod https_first;
-mod icloud_bookmarks;
+mod keycaps;
 mod language_packs;
 mod launcher_keys;
 mod library;
@@ -64,34 +96,45 @@ mod omnibox;
 mod omnibox_veil;
 mod opt_in;
 mod package_install;
+mod page_activity;
 mod page_capture;
 mod page_tools;
 mod password_vault;
 mod peek;
+mod pin_navigation;
 mod preferences;
 mod private_window;
 mod progress;
 mod quit;
+mod reading_progress;
 mod release_notes;
+mod resize_snap;
 mod search_shortcuts;
 mod session;
 mod setting_controls;
 mod site_access;
 mod site_card;
 mod site_permissions;
+mod site_protection;
 mod site_search;
+mod sleep_exceptions;
 mod space_buttons;
 mod space_routes;
 mod spaces;
 mod spaces_exchange;
 mod split_controls;
 mod store_offer;
+mod suggestion_list;
+mod tab_archive;
+mod tab_insights;
 mod tab_restore;
 mod tab_sleep;
 mod test_session;
 mod tile_editor;
+mod tooltip;
 mod translation;
 mod twin_history;
+mod twin_idle;
 mod twin_reading;
 mod twin_rows;
 mod twins;
@@ -104,17 +147,22 @@ use spaces::{NameTarget, Spaces};
 mod input_settings;
 mod setting_aliases;
 mod settings;
+mod settings_access;
+mod settings_choices;
 mod settings_search;
 mod site_styles;
 mod style_editor;
 use settings::Page;
+mod color_picker;
 mod panel_line;
 mod panel_line_smoke;
+mod popup_intent;
 mod shield;
 mod side_panel;
 mod site_popup;
 mod smoke;
 mod smoke_click;
+mod steam_links;
 mod ui;
 mod visual_settings;
 mod wallpaper;
@@ -152,8 +200,15 @@ thread_local! {
     static EDIT_PROC:RefCell<WNDPROC>=const {RefCell::new(None)};
 }
 enum Action {
+    PlayInSilune,
+    FocusUpdate,
+    FocusTabStrip,
+    ToggleTabWrap,
     Pane(u64, split_controls::Command),
     FillVault,
+    Feedback,
+    EmailFeedback,
+    OpenLocalFile,
     KeepCompact,
     Developer(developer_mode::Command),
     EditSiteStyle,
@@ -166,6 +221,7 @@ enum Action {
     NewPrivateWindow,
     PictureInPicture,
     SwitchTabs,
+    Search,
     SwitchRow(i32),
     ExtensionActions,
     Find(find::Command),
@@ -187,9 +243,9 @@ enum Action {
     Forward,
     Reload,
     Material,
+    BlurEdit,
     HideEdit,
     Settings,
-    Theme,
     Orientation,
     Fold,
     Pin,
@@ -201,16 +257,30 @@ enum Action {
     PageInPanel,
 }
 enum Event {
+    WindowResized,
+    PlayVideo(u64, String),
+    HideSelection(u64),
+    Video(u64, video_player::Signal),
+    UpdateButton(bool),
     BackSwipe(u64, String),
+    BackHistoryChanged(u64),
     VaultField(u64, password_vault::Account, String),
     VaultFilled(u64, bool),
     UndoClose(u64, String),
     Welcome(u64, String),
+    SplitIdleProbe([(u64, u64); 2], usize, Instant),
     IdleProbe(u64, u64, bool, bool),
+    CheckTwinIdle(u64, u64, Instant),
+    TabMetadata(u64, u64, tab_insights::Metadata),
+    TabMemory(u64, u64, Option<tab_insights::Memory>),
+    TabHeapSample(u64, u64),
+    TabRenderer(u64, u64, tab_insights::Renderer),
+    ParkedPinChecked(u64, u64, Option<bool>),
     Suspended(u64, u64, bool),
     PickedElement(u64, String),
     IconChanged(u64),
-    Icon(u64, u64, String, Option<IStream>),
+    IconDetail(favicon::Detail, Vec<u8>),
+    Icon(u64, u64, bool, String, Option<IStream>),
     SavedHistory(u64, String, String),
     SavedPosition(u64, String),
     SettingsQueryChanged,
@@ -225,19 +295,26 @@ enum Event {
     LeaveDetached,
     EscapeFullscreen,
     FloatCandidate(floating_video::Candidate),
+    SitePictureInPicture(u64),
     FloatControl(u64, floating_video::Command),
-    SystemFloatStarted(u64),
+    FloatMounted(HWND, bool),
+    SystemFloatStarted(u64, i64),
     FloatFlick(u64, i32, i32),
-    FloatStatus(u64, bool, bool),
     PictureState(String),
     ShieldProbe(bool),
     FieldChanged(bool, String),
     UseSuggestion,
     LearnedSearchSite(u64, u64, String, String),
+    FolderPage(HWND, usize),
+    DismissFolderPeek(HWND),
+    ReadingPosition(u64, u8),
     MediaSound(u64, bool),
     DownloadMotion(bool),
     TrackDownload(i64, ICoreWebView2DownloadOperation),
     DownloadAction(u64, String),
+    HistoryAction(u64, String),
+    ArchiveRestore(u64, String),
+    HistoryRemoval(u64, u128, Vec<(String, String)>),
     NavigationMenu(navigation_menu::Menu),
     AppearanceProbe(bool),
     ReaderState(String),
@@ -262,7 +339,7 @@ enum Event {
     PopupLink(u64, String),
     PopupSize(u64, [f32; 2]),
     Title(u64, String),
-    Loading(u64, u64),
+    Loading(u64, u64, String),
     Content(u64, u64),
     Loaded(u64, u64, bool, i32),
     CloseTab(u64),
@@ -270,19 +347,23 @@ enum Event {
     Notice(String),
     TranslationIssue(u64, String),
     Mail(u64, String, bool),
+    OpenSteam(u64, String),
     StyleRefresh,
     TileEditor(HWND, u16),
     SelectExternal(i64, u64),
+    SelectInternal(i64, i64, u64, history_panel::View),
+    CompactCard(i64, i64, u64, u32),
     ArriveInSpace(i64, String),
     PeekLink(u64, String, bool),
-    PinnedLink(u64, String),
-    PeekControl(u64, bool),
+    PinDocumentReady(u64),
+    PinnedLink(u64, String, bool),
+    PeekControl(u64, peek::Command),
     Action(Action),
     PageAction(u64, Action),
     Probe(String),
     WallpaperProbe(bool),
     CookieProbe(bool),
-    SiteProbe(bool),
+    SiteProbe(Option<bool>),
     ManagedAccessReport(String),
     ClickProbe(u8, bool),
     SiteInstalled(i64, Result<String>, PathBuf, String, String),
@@ -294,24 +375,35 @@ fn emit(hwnd: HWND, event: Event) {
     }
 }
 struct Tab {
+    page_activity: RefCell<Option<page_activity::Activity>>,
+    assistant: Option<usize>,
+    pin_navigation: RefCell<Option<pin_navigation::Registration>>,
+    muted: Cell<bool>,
     history_store: Cell<i64>,
     opener: Option<back_swipe::Opener>,
     rest: tab_sleep::Rest,
     named: bool,
     document_title: String,
+    insights: tab_insights::Insights,
     extension_origin: Option<String>,
-    icon: Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>,
+    local_file: Option<String>,
+    icon: favicon::Artwork,
     requested: Cell<bool>,
     media_registration: browser_settings::MediaRegistration,
+    player_documents: Rc<sidebar_playback::Documents>,
+    hidden_registration: hidden_items::Registration,
     keepsake: tab_restore::Keepsake,
     id: u64,
     url: String,
     title: String,
     progress: progress::Progress,
+    reading_percent: u8,
     controller: Option<ICoreWebView2Controller>,
     web: Option<ICoreWebView2>,
     trusted_document_pending: Rc<Cell<bool>>,
     download_document: Cell<u128>,
+    history_document: Cell<u128>,
+    pending_history_view: Cell<Option<history_panel::View>>,
     picture: Option<windows::Win32::Graphics::Imaging::IWICBitmap>,
     profile: i64,
     group: Option<String>,
@@ -341,24 +433,35 @@ impl Tab {
     }
     fn new(id: u64, url: String, profile: i64) -> Self {
         Self {
+            assistant: None,
+            page_activity: Default::default(),
+            pin_navigation: Default::default(),
+            muted: Cell::new(false),
             history_store: Cell::new(profile),
             opener: None,
             named: false,
             document_title: String::new(),
+            insights: Default::default(),
             extension_origin: None,
+            local_file: None,
             rest: Default::default(),
-            icon: None,
+            icon: Default::default(),
             requested: Cell::new(false),
             media_registration: Default::default(),
+            player_documents: Default::default(),
+            hidden_registration: Default::default(),
             keepsake: Default::default(),
             id,
             url,
             title: "New tab".into(),
             progress: Default::default(),
+            reading_percent: 0,
             controller: None,
             web: None,
             trusted_document_pending: Rc::new(Cell::new(false)),
             download_document: Cell::new(0),
+            history_document: Cell::new(0),
+            pending_history_view: Cell::new(Some(history_panel::View::Visits)),
             picture: None,
             profile,
             group: None,
@@ -384,8 +487,10 @@ struct App {
     closed_window: closed_window::State,
     recently_closed: VecDeque<tab_restore::Closed>,
     presentation: Option<fullscreen::Presentation>,
+    resize_gesture: Option<resize_snap::Gesture>,
     detached: Option<fullscreen::Detached>,
     floating_video: Option<floating_video::Player>,
+    video: Option<video_player::Session>,
     system_float: Option<u64>,
     fullscreen_reminder: Option<(HWND, Instant)>,
     memory_pressure: tab_sleep::MemoryPressure,
@@ -393,7 +498,20 @@ struct App {
     contact_profiles: std::collections::BTreeSet<i64>,
     history_request: u64,
     media_chrome: media_chrome::State,
-    dragging_side: bool,
+    strip_wrap: tab_strip::Wrap,
+    wrap_button: update_button::Button,
+    tab_motion: tab_motion::Motion,
+    tab_drag: Option<tab_drag::Gesture>,
+    batch_drag: Option<tab_drag::BatchDrag>,
+    incoming: Option<drop_preview::Preview>,
+    intensity_drag: Option<(f32, f32, i64)>,
+    detach_trial: Option<(f32, f32)>,
+    departures: Vec<tab_window::Departure>,
+    close_after_departure: bool,
+    arrival: Option<tab_window::Arrival>,
+    arrival_ack: Option<(u64, tab_drop::Receipt)>,
+    dragging_side: Option<sidebar_resize::DragOrigin>,
+    side_handle: sidebar_resize::Handle,
     dragging_panel: bool,
     private_folder: Option<PathBuf>,
     find: Option<find::Panel>,
@@ -403,7 +521,6 @@ struct App {
     host: HWND,
     veil: HWND,
     font: HFONT,
-    edit_brush: HBRUSH,
     graphics: Graphics,
     library: rusqlite::Connection,
     workspace: workspace_settings::State,
@@ -415,7 +532,7 @@ struct App {
     package_committing: bool,
     store_offer: store_offer::Offer,
     package_job: Option<package_install::Job>,
-    icloud_import: Option<icloud_bookmarks::Job>,
+    bookmark_import: Option<browser_bookmarks::Job>,
     split_ratio: f32,
     split: Option<[u64; 2]>,
     peek: Option<peek::Peek>,
@@ -423,6 +540,7 @@ struct App {
     transfers: download_panel::Transfers,
     language: language_packs::Pack,
     update_state: package_updates::State,
+    update_button: update_button::Button,
     folder_sync: folder_sync::FolderSync,
     opt_in: Option<opt_in::Job>,
     desktop: desktop_settings::Desktop,
@@ -431,15 +549,15 @@ struct App {
     test_session: Option<test_session::Session>,
     vault_pending: Option<password_vault::Pending>,
     quick_window: bool,
+    compact_saved: Option<serde_json::Value>,
     browser_options: Rc<Cell<browser_settings::Policy>>,
     runtime_passkeys: bool,
     preferences: Preferences,
     shield: Rc<Cell<bool>>,
-    shield_exceptions: shield::Exceptions,
+    site_protection: site_protection::Rules,
     site_styles: site_styles::Rules,
     shapes: element_shapes::Rules,
     hidden_items: hidden_items::Rules,
-    glide: Option<visual_effects::LensMotion>,
     env: Option<ICoreWebView2Environment>,
     spaces: Spaces,
     window_slot: i64,
@@ -450,6 +568,10 @@ struct App {
     name_target: Option<NameTarget>,
     tabs: Vec<Tab>,
     side_panel: Option<Tab>,
+    assistant_tabs: Vec<Tab>,
+    default_provider_cache: Cell<Option<Option<usize>>>,
+    footer_menu: footer_menu::Flyout,
+    dev_reload: dev_reload::Reload,
     panel_edit: HWND,
     active: usize,
     next_id: u64,
@@ -460,19 +582,22 @@ struct App {
     motion: bool,
     status: String,
     hover: i32,
+    selected_tabs: std::collections::BTreeSet<u64>,
     pressed: i32,
     settings_focus: i32,
     settings_offset: usize,
     expanded_groups: Vec<setting_controls::SettingsGroup>,
-    advanced_settings: bool,
     glance: Option<u64>,
     glance_wait: Option<Instant>,
+    glance_hover: Option<(u64, f32, f32)>,
     card: Option<glance_card::Card>,
     tab_offset: usize,
     smoke: Option<PathBuf>,
     smoke_step: u8,
+    smoke_site_pending: bool,
     started: Instant,
     smoke_results: serde_json::Value,
+    pinned_start: bool,
     field_open: bool,
     explicit_address_line: bool,
     show_home_tiles: bool,
@@ -503,7 +628,6 @@ impl Drop for App {
             }
             self.clear_fullscreen_reminder();
             let _ = DeleteObject(self.font.into());
-            let _ = DeleteObject(self.edit_brush.into());
         }
     }
 }
@@ -564,6 +688,7 @@ impl App {
             >(old))
         });
         SendMessageW(edit, EM_SETLIMITTEXT, Some(WPARAM(8192)), Some(LPARAM(0)));
+        keycaps::FieldHint::Submit.attach(edit)?;
         let cue = wide("Search or enter address");
         SendMessageW(
             edit,
@@ -573,13 +698,7 @@ impl App {
         );
         let font = dpi::control_font(15., scale)?;
         dpi::assign_font(edit, font);
-        let mut motion = BOOL(1);
-        let _ = SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION,
-            0,
-            Some(&mut motion as *mut _ as _),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        );
+        let motion = visual_effects::windows_motion().unwrap_or(true);
         let private_home_source =
             if private_folder.is_some() && smoke.is_none() && !test_session::running() {
                 home_folder::open_private_source()
@@ -606,8 +725,10 @@ impl App {
             closed_window: Default::default(),
             recently_closed: VecDeque::new(),
             presentation: None,
+            resize_gesture: None,
             detached: None,
             floating_video: None,
+            video: None,
             system_float: None,
             fullscreen_reminder: None,
             memory_pressure: tab_sleep::MemoryPressure::new(),
@@ -615,7 +736,18 @@ impl App {
             contact_profiles: Default::default(),
             history_request: 0,
             media_chrome: Default::default(),
-            dragging_side: false,
+            tab_motion: Default::default(),
+            tab_drag: None,
+            batch_drag: None,
+            incoming: None,
+            intensity_drag: None,
+            detach_trial: None,
+            departures: Vec::new(),
+            close_after_departure: false,
+            arrival: None,
+            arrival_ack: None,
+            dragging_side: None,
+            side_handle: Default::default(),
             dragging_panel: false,
             find: None,
             hwnd,
@@ -624,7 +756,6 @@ impl App {
             host,
             veil,
             font,
-            edit_brush: CreateSolidBrush(COLORREF(0xffffff)),
             graphics,
             wallpaper: None,
             extensions: vec![],
@@ -634,7 +765,7 @@ impl App {
             package_committing: false,
             store_offer: store_offer::Offer::new(hwnd)?,
             package_job: None,
-            icloud_import: None,
+            bookmark_import: None,
             library,
             workspace,
             private_folder,
@@ -645,6 +776,9 @@ impl App {
             transfers: Default::default(),
             folder_sync: Default::default(),
             update_state,
+            update_button: update_button::Button::new(hwnd)?,
+            wrap_button: update_button::Button::new_action(hwnd, tab_strip::ID, "Wrap tab rows")?,
+            strip_wrap: tab_strip::Wrap::default(),
             opt_in: None,
             desktop: Default::default(),
             dev_rules: Default::default(),
@@ -652,15 +786,15 @@ impl App {
             test_session: None,
             vault_pending: None,
             quick_window: std::env::args().nth(1).as_deref() == Some("--quick-window"),
+            compact_saved: None,
             browser_options: Default::default(),
             runtime_passkeys: true,
             preferences: Preferences::default(),
             shield: Rc::new(Cell::new(true)),
-            shield_exceptions: Default::default(),
+            site_protection: Default::default(),
             site_styles: Default::default(),
             shapes: Default::default(),
             hidden_items: Default::default(),
-            glide: None,
             env: None,
             spaces: Default::default(),
             window_slot: 1,
@@ -671,6 +805,10 @@ impl App {
             name_target: None,
             tabs: vec![],
             side_panel: None,
+            assistant_tabs: Vec::new(),
+            default_provider_cache: Cell::new(None),
+            footer_menu: Default::default(),
+            dev_reload: Default::default(),
             panel_edit: panel_line::create(hwnd)?,
             active: 0,
             next_id: 1,
@@ -678,22 +816,25 @@ impl App {
             height: r.bottom as f32 / scale,
             scale,
             glass_available: false,
-            motion: motion.as_bool(),
+            motion,
             status: "Starting WebView2…".into(),
             hover: -1,
+            selected_tabs: Default::default(),
             pressed: -1,
             settings_focus: -1,
             settings_offset: 0,
             expanded_groups: Vec::new(),
-            advanced_settings: false,
             glance: None,
             glance_wait: None,
+            glance_hover: None,
             card: None,
             tab_offset: 0,
             smoke,
             smoke_step: 0,
+            smoke_site_pending: false,
             started: Instant::now(),
             smoke_results: serde_json::json!({}),
+            pinned_start: false,
             field_open: false,
             explicit_address_line: false,
             show_home_tiles: false,
@@ -731,6 +872,9 @@ impl App {
         Ok(app)
     }
     unsafe fn backdrop(&mut self) {
+        if self.refresh_chrome_palette() && self.glance_visible() {
+            let _ = self.refresh_glance();
+        }
         let dark = BOOL(self.preferences.dark as i32);
         let _ = DwmSetWindowAttribute(
             self.hwnd,
@@ -802,16 +946,26 @@ impl App {
         let _ = InvalidateRect(Some(self.hwnd), None, false);
     }
     fn current(&self) -> Option<&Tab> {
-        self.tabs.get(self.active)
+        if self.pinned_start {
+            None
+        } else {
+            self.tabs.get(self.active)
+        }
     }
     unsafe fn append_tab(&mut self, url: String) -> Result<()> {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab::new(id, url, self.spaces.profile));
+        self.tabs.push(self.tab_with_icon(id, url));
         Ok(())
     }
     unsafe fn add_tab(&mut self, url: String) -> Result<()> {
-        let insertion = if self
+        self.add_tab_at(url, self.new_tab_position(), false)
+    }
+    unsafe fn add_selected_file(&mut self, url: String) -> Result<()> {
+        self.add_tab_at(url, self.new_tab_position(), true)
+    }
+    fn new_tab_position(&self) -> usize {
+        if self
             .workspace
             .number(workspace_settings::Item::NewTabPosition)
             == 1
@@ -819,10 +973,14 @@ impl App {
             link_placement::first_loose(&self.tabs)
         } else {
             self.tabs.len()
-        };
-        self.add_tab_at(url, insertion)
+        }
     }
-    unsafe fn add_tab_at(&mut self, url: String, destination: usize) -> Result<()> {
+    unsafe fn add_tab_at(
+        &mut self,
+        url: String,
+        destination: usize,
+        selected_file: bool,
+    ) -> Result<()> {
         if self.tabs.len() >= 32 {
             self.status = "You can open up to 32 tabs in each space.".into();
             return Ok(());
@@ -834,8 +992,14 @@ impl App {
         let _ = ShowWindow(self.edit, SW_HIDE);
         self.float_playing_video();
         self.append_tab(url)?;
+        if selected_file {
+            let tab = self.tabs.last_mut().unwrap();
+            tab.local_file = Some(tab.url.clone());
+        }
         self.tabs[destination..].rotate_right(1);
+        self.pinned_start = false;
         self.active = destination;
+        self.animate_new_tab(self.tabs[destination].id);
         self.reveal_active();
         self.layout();
         self.invalidate();
@@ -848,11 +1012,33 @@ impl App {
         if let Some(t) = self.pages().find(|t| t.id == id) {
             if let Some(web) = &t.web {
                 let panel;
+                t.history_document.set(0);
                 let content = wide(if t.url == download_panel::PAGE {
                     let token = CoCreateGuid()?.to_u128();
                     t.download_document.set(token);
                     panel =
                         download_panel::document(&home::control_style(&self.preferences), token);
+                    &panel
+                } else if t.url == library::HIST {
+                    let token = CoCreateGuid()?.to_u128();
+                    t.history_document.set(token);
+                    if t.pending_history_view.get().is_none() {
+                        t.pending_history_view
+                            .set(Some(history_panel::View::Visits));
+                    }
+                    panel = history_panel::document(
+                        &home::control_style(&self.preferences),
+                        token,
+                        self.private_folder.is_some(),
+                    );
+                    &panel
+                } else if t.url == welcome::PAGE {
+                    panel = welcome::document(
+                        self.arc_button(),
+                        self.preferences.horizontal,
+                        self.assistant_index(),
+                        &home::control_style(&self.preferences),
+                    );
                     &panel
                 } else if library::panel(&t.url) {
                     panel = library::render(
@@ -883,8 +1069,18 @@ impl App {
                     );
                     &panel
                 } else if t.url == navigation::DEMO_URL {
-                    panel =
-                        DEMO.replace("PAGE_SCRIPT", include_str!("../target/web/scroll-page.js"));
+                    let mut page = DEMO
+                        .replace(
+                            "DEMO_STYLE",
+                            concat!(
+                                include_str!("design_system/scroll-demo.css"),
+                                "\n",
+                                include_str!("design_system/keycaps.css")
+                            ),
+                        )
+                        .replace("PAGE_SCRIPT", include_str!("../target/web/scroll-page.js"));
+                    keycaps::install_html(&mut page);
+                    panel = page;
                     &panel
                 } else {
                     &t.url
@@ -904,6 +1100,7 @@ impl App {
         Ok(())
     }
     unsafe fn close_tab(&mut self, id: u64) -> Result<()> {
+        self.media_chrome.forget(id);
         self.extension_panels.retain(|p| p.owner_tab != id);
         self.site_popups.retain(|p| p.call_opener != Some(id));
         if self.workspace.on(workspace_settings::Item::PinHome) {
@@ -929,6 +1126,20 @@ impl App {
         Ok(())
     }
     unsafe fn remove_tab(&mut self, id: u64, remember: bool) -> Result<()> {
+        self.remove_tab_inner(id, remember, false)
+    }
+    unsafe fn remove_tab_inner(
+        &mut self,
+        id: u64,
+        remember: bool,
+        transferred: bool,
+    ) -> Result<()> {
+        if self.arrival_ack.as_ref().is_some_and(|(tab, _)| *tab == id) {
+            if let Some((_, receipt)) = self.arrival_ack.take() {
+                let _ = receipt.finish(false);
+            }
+        }
+        self.site_protection.close(id);
         if self.floating_video.as_ref().is_some_and(|p| p.id == id) {
             self.float_command(floating_video::Command::Close)?;
         }
@@ -941,8 +1152,13 @@ impl App {
             if self.split.is_some_and(|p| p.contains(&id)) {
                 self.split = None;
             }
-            self.forget_twin(&self.tabs[index])?;
-            self.set_pin(index, false)?;
+            if !transferred {
+                self.forget_twin(&self.tabs[index])?;
+                self.set_pin(index, false)?;
+            }
+            if remember && !transferred {
+                self.animate_closed_tabs(&[(index, id)]);
+            }
             let closing_active = index == self.active;
             self.tabs.remove(index);
             self.workspace.forget_tab(id);
@@ -953,10 +1169,20 @@ impl App {
                 self.active = self.active.saturating_sub(1);
             }
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
-            if closing_active && self.workspace.on(workspace_settings::Item::CloseGoesBack) {
+            if closing_active
+                && !transferred
+                && self.workspace.on(workspace_settings::Item::CloseGoesBack)
+            {
                 if let Some(previous) = self.workspace.previous(&self.tabs) {
                     self.active = previous;
                 }
+            }
+            if transferred
+                && self.tabs.is_empty()
+                && self.spaces.parked.values().all(|deck| deck.tabs.is_empty())
+            {
+                self.close_after_departure = true;
+                return Ok(());
             }
             if self.tabs.is_empty()
                 || (remember
@@ -976,16 +1202,45 @@ impl App {
         if self.preferences.hide_pin_previews || self.private_folder.is_some() {
             return;
         }
-        if let Some(tab) = self.tabs.iter_mut().find(|t| {
-            t.id == id && t.pinned && !t.rest.asleep() && !t.capturing && t.progress.ready
-        }) {
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == id && !t.rest.asleep() && !t.capturing && t.progress.ready)
+        {
             if let Some(web) = &tab.web {
                 tab.capturing =
                     unsafe { glance::capture(web, self.hwnd, id, tab.generation).is_ok() };
             }
         }
     }
+    unsafe fn set_dark_appearance(&mut self, dark: bool) -> Result<()> {
+        if self.preferences.dark == dark {
+            return Ok(());
+        }
+        self.preferences.dark = dark;
+        for tab in self.pages() {
+            self.apply_page_appearance(tab)?;
+        }
+        self.backdrop();
+        self.refresh_page_controls()?;
+        for tab in self.pages() {
+            if let Some(web) = &tab.web {
+                browser::theme(web, self.preferences.dark)?;
+                if tab.url == library::HIST {
+                    self.refresh_history(tab.id)?;
+                } else if !tab.rest.asleep() {
+                    let _ = self.request_icon(tab.id);
+                }
+            }
+        }
+        self.refresh_home_theme()
+    }
     unsafe fn action(&mut self, action: Action) -> Result<()> {
+        // Hiding an edit after submission also posts a focus-loss notification.
+        // The completed command owns undo once the field is closed.
+        if matches!(action, Action::BlurEdit) && !self.field_open {
+            return Ok(());
+        }
         if !matches!(action, Action::Navigate(_)) {
             self.site_search.clear(self.edit);
         }
@@ -1009,25 +1264,11 @@ impl App {
         self.hide_glance();
         let previous = self.active;
         match action {
-            Action::KeepCompact => {
-                if self.quick_window {
-                    if let Some(url) = self
-                        .current()
-                        .map(|t| t.url.clone())
-                        .filter(|s| shield::host(s).is_some())
-                    {
-                        std::process::Command::new(
-                            std::env::current_exe()
-                                .map_err(|e| Error::new(E_FAIL, e.to_string()))?,
-                        )
-                        .args(["--open-full", &url])
-                        .spawn()
-                        .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
-                        PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?;
-                    }
-                }
-            }
+            Action::OpenLocalFile => self.choose_local_file()?,
+            Action::KeepCompact => self.keep_compact()?,
             Action::FillVault => self.fill_saved_sign_in()?,
+            Action::Feedback => self.draft_feedback(false)?,
+            Action::EmailFeedback => self.draft_feedback(true)?,
             Action::Developer(cmd) => self.developer_action(cmd)?,
             Action::Zoom(direction) => self.step_zoom(direction)?,
             Action::Fullscreen => {
@@ -1036,6 +1277,9 @@ impl App {
                 } else {
                     self.enter_fullscreen(true, None)?;
                 }
+            }
+            Action::ExtensionActions if self.pinned_start => {
+                self.open_settings_page(Page::Extensions)?
             }
             Action::ExtensionActions => self.list_extensions(true)?,
             Action::Find(find::Command::Open) if self.settings_open => {
@@ -1063,6 +1307,13 @@ impl App {
                 SetWindowTextW(self.edit, w!(""))?;
                 self.layout();
             }
+            Action::Search if self.settings_open => self.focus_settings_search(true),
+            Action::Search => {
+                if !self.focus_library_search(self.current().map(|tab| tab.id))? {
+                    self.action(Action::Address)?;
+                    SetWindowTextW(self.edit, w!(""))?;
+                }
+            }
             Action::SwitchRow(delta) => {
                 let count = self.switcher_rows().len();
                 if let Some(s) = &mut self.switcher {
@@ -1071,6 +1322,7 @@ impl App {
                     }
                 }
             }
+            Action::PlayInSilune => self.play_in_silune(None)?,
             Action::PictureInPicture => self.picture_in_picture()?,
             Action::HideElement => self.pick_element()?,
             Action::ManageHidden => self.manage_hidden_items()?,
@@ -1083,19 +1335,10 @@ impl App {
             Action::SiteLink(source, url, background, sized) => {
                 self.open_site_link(source, url, background, sized)?
             }
-            Action::New(url)
-                if url == navigation::HOME
-                    && self.workspace.on(workspace_settings::Item::Floating)
-                    && self.current().is_some_and(|t| t.url != navigation::HOME) =>
-            {
-                self.action(Action::Address)?;
-                SetWindowTextW(self.edit, w!(""))?;
-                self.workspace.floating = true;
-                self.layout();
-            }
-            Action::New(url) => self.add_tab(url)?,
+            Action::New(url) => self.request_tab(url)?,
             Action::Pane(id, command) => self.pane_command(id, command)?,
             Action::ReopenTab => self.reopen_tab()?,
+            Action::Close if self.new_tab_draft() => self.action(Action::HideEdit)?,
             Action::Close => {
                 if let Some(t) = self.current() {
                     self.close_tab(t.id)?;
@@ -1105,6 +1348,7 @@ impl App {
             Action::NumberedTab(n) => self.numbered_destination(n, false)?,
             Action::Select(i) => {
                 if let Some(id) = self.tabs.get(i).map(|t| t.id) {
+                    self.forget_player_pause(id);
                     self.restore_system_player(id);
                 }
                 if self
@@ -1124,6 +1368,10 @@ impl App {
                 }
                 if i < self.tabs.len() {
                     if i != self.active {
+                        if let Some(previous) = self.current() {
+                            previous.rest.viewed();
+                            self.request_picture(previous.id);
+                        }
                         self.float_playing_video();
                         self.sample_reading(true)?;
                         self.reading = None;
@@ -1131,6 +1379,7 @@ impl App {
                     self.field_open = false;
                     self.settings_open = false;
                     let _ = ShowWindow(self.edit, SW_HIDE);
+                    self.pinned_start = false;
                     self.active = i;
                     self.reveal_active();
                     self.layout();
@@ -1173,9 +1422,12 @@ impl App {
                 let _ = SetFocus(Some(self.edit));
                 SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
             }
+            Action::BlurEdit if self.new_tab_draft() => {}
+            Action::BlurEdit => return self.action(Action::HideEdit),
             Action::HideEdit => {
+                let restore_focus =
+                    self.new_tab_draft() || self.live_omnibox() || self.editing_address_line();
                 self.workspace.floating = false;
-                let restore_focus = self.live_omnibox() || self.editing_address_line();
                 self.name_target = None;
                 self.field_open = false;
                 let _ = ShowWindow(self.edit, SW_HIDE);
@@ -1185,6 +1437,10 @@ impl App {
                 }
             }
             Action::Navigate(input) => {
+                let draft = self.new_tab_draft() || self.pinned_start;
+                if draft && (input.trim().is_empty() || input.trim() == navigation::HOME) {
+                    return self.action(Action::HideEdit);
+                }
                 let mut input = if self.field_open
                     && self.name_target.is_none()
                     && self.site_search.active.is_some()
@@ -1207,6 +1463,7 @@ impl App {
                         || (self.browser_options.get().top_suggestion
                             && !self.suggestions.typed_instead
                             && !input.is_empty()
+                            && !self.suggestions.only_commands()
                             && self.suggestions.site.is_none()))
                 {
                     if self.suggestions.selection().is_none() {
@@ -1238,6 +1495,7 @@ impl App {
                 if self.field_open && self.name_target.is_none() && self.address_command(&input)? {
                     return Ok(());
                 }
+                self.workspace.floating = false;
                 self.field_open = false;
                 if let Some(target) = self.name_target.take() {
                     let _ = ShowWindow(self.edit, SW_HIDE);
@@ -1257,8 +1515,8 @@ impl App {
                         &self.preferences.custom_engine,
                     )
                 }) {
-                    if std::mem::take(&mut self.workspace.floating) {
-                        self.add_tab(url)?;
+                    if draft {
+                        self.request_tab(url)?;
                     } else if let Some(t) = self.tabs.get_mut(self.active) {
                         if url.starts_with("http://") || url.starts_with("https://") {
                             t.extension_origin = None;
@@ -1330,6 +1588,16 @@ impl App {
                 .into();
             }
             Action::Settings => {
+                if self.settings_open && self.pinned_start {
+                    self.settings_open = false;
+                    self.field_open = true;
+                    self.workspace.floating = true;
+                    self.layout();
+                    let _ = ShowWindow(self.edit, SW_SHOW);
+                    let _ = SetFocus(Some(self.edit));
+                    self.invalidate();
+                    return Ok(());
+                }
                 self.settings_open = !self.settings_open;
                 self.settings_focus = -1;
                 self.settings_search.clear();
@@ -1337,34 +1605,14 @@ impl App {
                 let _ = ShowWindow(self.edit, SW_HIDE);
                 self.layout();
                 if self.settings_open {
-                    self.focus_settings_search(false);
+                    let _ = SetFocus(Some(self.settings_search.edit));
                 }
             }
-            Action::Theme => {
-                self.preferences.dark = !self.preferences.dark;
-                for tab in self.pages() {
-                    self.apply_page_appearance(tab)?;
-                }
-                self.refresh_page_controls()?;
-                self.backdrop();
-                for tab in self.pages() {
-                    if let (Some(web), Some(ctrl)) = (&tab.web, &tab.controller) {
-                        browser::theme(web, ctrl, self.preferences.dark)?;
-                    }
-                }
-                let _ = DeleteObject(self.edit_brush.into());
-                self.edit_brush = CreateSolidBrush(COLORREF(if self.preferences.dark {
-                    0x2d2d2d
-                } else {
-                    0xffffff
-                }));
-                if self.current().is_some_and(|t| t.url == navigation::HOME) {
-                    let id = self.current().unwrap().id;
-                    self.navigate_tab(id)?;
-                }
-            }
+            Action::FocusUpdate => self.update_button.focus(),
+            Action::FocusTabStrip => self.wrap_button.focus(),
+            Action::ToggleTabWrap => self.toggle_strip_wrap()?,
             Action::Orientation => {
-                self.glide = None;
+                self.effects.lens.clear();
                 self.preferences.horizontal = !self.preferences.horizontal;
                 self.preferences.collapsed = false;
                 self.tab_offset = 0;
@@ -1372,9 +1620,11 @@ impl App {
             }
             Action::Fold => {
                 let from = self.animated_left();
-                self.preferences.collapsed = !self.preferences.collapsed;
                 if self.edge_mode() {
-                    self.effects.edge_open = !self.preferences.collapsed;
+                    self.effects.edge_pinned = !self.effects.edge_pinned;
+                    self.effects.edge_open = self.effects.edge_pinned;
+                } else {
+                    self.preferences.collapsed = !self.preferences.collapsed;
                 }
                 self.slide_column(from);
                 self.layout();
@@ -1400,12 +1650,7 @@ impl App {
                 self.layout();
             }
             Action::Panel if self.panel_title().is_some() => self.close_panel(),
-            Action::Panel => self.open_panel(
-                self.preferences
-                    .panel_site
-                    .clone()
-                    .unwrap_or_else(|| "https://claude.ai/new".into()),
-            )?,
+            Action::Panel => self.show_assistant(self.default_panel_url())?,
             Action::PageInPanel => {
                 let url = self
                     .current()
@@ -1423,11 +1668,7 @@ impl App {
             }
             Action::Bookmark => {
                 if let Some(t) = self.current() {
-                    library::save(&self.library, t.profile, library::BOOK, &t.url, &t.title)
-                        .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
-                    self.load_chrome_bookmarks()?;
-                    self.layout();
-                    self.invalidate();
+                    self.bookmark_page(t.id)?;
                 }
             }
             Action::Pin => {
@@ -1437,10 +1678,6 @@ impl App {
                     let id = t.id;
                     if t.pinned {
                         self.request_picture(id);
-                    } else {
-                        t.picture = None;
-                        t.generation += 1;
-                        t.capturing = false;
                     }
                 }
                 self.reveal_active();
@@ -1448,32 +1685,28 @@ impl App {
             }
         }
         self.follow_find_page(false)?;
-        if previous != self.active && self.chrome_motion() && self.liquid_selection() {
-            let rows = self.sidebar_rows();
-            if let (Some(a), Some(b)) = (
-                rows.iter().position(|r| *r == Row::Tab(previous)),
-                rows.iter().position(|r| *r == Row::Tab(self.active)),
-            ) {
-                let delta = if self.preferences.horizontal {
-                    let slots = self.strip_slots(&rows, self.tab_offset);
-                    let left = |index| {
-                        slots
-                            .iter()
-                            .find(|(r, _, _)| *r == Row::Tab(index))
-                            .map(|(_, x, _)| *x)
-                    };
-                    left(previous)
-                        .zip(left(self.active))
-                        .map_or(0., |(a, b)| a - b)
-                } else {
-                    (a as f32 - b as f32) * self.row_step()
-                };
-                self.glide = Some(visual_effects::LensMotion::retarget(self.glide, delta));
-                SetTimer(Some(self.hwnd), 2, 16, None);
-            }
-        }
         self.invalidate();
         Ok(())
+    }
+    unsafe fn focus_library_search(&self, id: Option<u64>) -> Result<bool> {
+        if self.field_open || self.settings_open {
+            return Ok(false);
+        }
+        let Some(tab) = self.pages().find(|tab| {
+            Some(tab.id) == id
+                && matches!(
+                    tab.url.as_str(),
+                    library::HIST | library::BOOK | download_panel::PAGE
+                )
+        }) else {
+            return Ok(false);
+        };
+        let (Some(controller), Some(web)) = (&tab.controller, &tab.web) else {
+            return Ok(false);
+        };
+        controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+        web.ExecuteScript(w!("(()=>{const field=document.querySelector('input[type=search]'); if(field){field.focus();field.select();}})()"), None)?;
+        Ok(true)
     }
     unsafe fn focus_page(&self) {
         if let Some(c) = self.current().and_then(|t| t.controller.as_ref()) {
@@ -1496,6 +1729,10 @@ impl App {
             ctrl,
             self.smoke.as_ref().map(|_| smoke_file()),
             &self.preferences,
+            browser::Protection {
+                rules: self.site_protection.clone(),
+                enabled: self.shield.clone(),
+            },
             self.peek
                 .as_ref()
                 .filter(|p| p.page.id == id)
@@ -1513,7 +1750,20 @@ impl App {
                 .filter(|id| *id > 0)
                 .map_or(profile, |id| -id),
         );
+        if self.private_folder.is_none() {
+            if let Some(env) = &self.env {
+                let _ = video_player::attach(&web, env, self.hwnd, id);
+            }
+        }
+        if let Some(env) = &self.env {
+            let _ = spoiler::attach(&web, env, self.hwnd, id);
+        }
         contact_fill::apply(&web, self.contact_fill_allowed(profile))?;
+        let preview = self.peek.as_ref().filter(|p| p.page.id == id);
+        if let Some(peek) = preview {
+            peek.attach_playback(&web)?;
+        }
+        tab_sleep::watch_capture(&web, preview.is_some())?;
         if !self.runtime_passkeys {
             browser::suppress_passkey_requests(&web)?;
         }
@@ -1526,37 +1776,50 @@ impl App {
             self.browser_options.clone(),
             self.private_folder.is_some(),
         )?;
-        self.pages()
-            .find(|t| t.id == id)
-            .unwrap()
-            .media_registration
+        let tab = self.pages().find(|t| t.id == id).unwrap();
+        tab.media_registration
             .apply(&web, self.browser_options.get())?;
         site_styles::attach(&web, profile, self.site_styles.clone())?;
         element_shapes::attach(&web, self.shapes.clone(), profile)?;
-        hidden_items::attach(&web, self.hidden_items.clone(), profile)?;
-        shield::attach(
+        tab.hidden_registration
+            .update(&web, &self.hidden_items, profile)?;
+        let frame_ready = shield::attach(
             &web,
             self.env.as_ref().unwrap(),
             self.shield.clone(),
-            self.shield_exceptions.clone(),
+            self.site_protection.clone(),
             profile,
+            id,
         )?;
-        self.download_shelf.attach(&web, self.hwnd, profile)?;
+        self.download_shelf.attach(&web, self.hwnd, profile, id)?;
+        tab.player_documents.attach(&web, frame_ready)?;
         media_chrome::attach_player(&web, self.hwnd, id)?;
-        browser::theme(&web, ctrl, self.preferences.dark)?;
+        browser::theme(&web, self.preferences.dark)?;
         Ok(web)
     }
     unsafe fn event(&mut self, event: Event) -> Result<()> {
         match event {
+            Event::WindowResized => {
+                if !IsIconic(self.hwnd).as_bool() {
+                    self.resize();
+                }
+            }
+            Event::IconDetail(site, bytes) => self.receive_icon_detail(site, &bytes)?,
             Event::IconChanged(id) => self.request_icon(id)?,
-            Event::Icon(id, generation, uri, image) => {
-                self.receive_icon(id, generation, &uri, image)?
+            Event::Icon(id, generation, dark, uri, image) => {
+                if dark == self.preferences.dark {
+                    self.receive_icon(id, generation, &uri, image)?;
+                }
             }
             Event::LeaveDetached => self.close_detached()?,
             Event::EscapeFullscreen => self.escape_fullscreen()?,
             Event::FullscreenPage(id, shown) => self.fullscreen_page(id, shown)?,
             Event::Environment(result) => {
                 self.env = Some(result?);
+                self.status.clear();
+                if let Some(arrival) = self.arrival.take() {
+                    return arrival.open(self);
+                }
                 let args: Vec<_> = std::env::args().collect();
                 if args.get(1).is_some_and(|s| s == "--reopen-window") {
                     if let Some((id, claim)) = args
@@ -1580,6 +1843,11 @@ impl App {
                     }
                 }
                 if self.quick_window {
+                    if let Some(state) = self.saved_window_state()? {
+                        self.restore_window_context(&state)?;
+                        self.compact_saved = Some(state);
+                    }
+                    self.follow_windows_appearance()?;
                     if std::env::args().nth(1).as_deref() == Some("--open") {
                         if let Some(url) = std::env::args().nth(2) {
                             return self.open_external_link(url);
@@ -1613,7 +1881,11 @@ impl App {
                 if restored {
                     self.forget_auto_restored_window()
                         .map_err(spaces::database_error)?;
-                    if announce && launch_url.is_none() && std::env::args().len() == 1 {
+                    if announce
+                        && !self.pinned_start
+                        && launch_url.is_none()
+                        && std::env::args().len() == 1
+                    {
                         self.add_tab(release_notes::PAGE.into())?;
                     }
                     if let Some(url) = launch_url {
@@ -1698,23 +1970,80 @@ impl App {
                     .tabs
                     .iter_mut()
                     .chain(self.side_panel.iter_mut())
+                    .chain(self.assistant_tabs.iter_mut())
                     .chain(self.peek.iter_mut().map(|p| &mut p.page))
                     .chain(self.spaces.parked.values_mut().flat_map(|d| d.pages_mut()))
                     .find(|t| t.id == id)
                 {
+                    if t.muted.get() {
+                        web.cast::<ICoreWebView2_8>()?.SetIsMuted(true)?;
+                    }
                     t.controller = Some(ctrl);
                     t.web = Some(web);
                 }
                 self.layout();
                 self.navigate_tab(id)?;
+                self.acknowledge_tab(id)?;
                 portable_updates::confirm_startup();
                 if let Some(ctrl) = self
                     .peek
                     .as_ref()
-                    .filter(|p| p.page.id == id)
+                    .filter(|p| p.page.id == id && p.is_visible())
                     .and_then(|p| p.page.controller.as_ref())
                 {
                     let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+            }
+            Event::TabMetadata(id, generation, meta) => {
+                if let Some(t) = self
+                    .tabs
+                    .iter_mut()
+                    .chain(
+                        self.spaces
+                            .parked
+                            .values_mut()
+                            .flat_map(|d| d.tabs.iter_mut()),
+                    )
+                    .find(|t| t.id == id && t.generation == generation)
+                {
+                    t.insights.set_metadata(meta);
+                    if self.glance == Some(id) {
+                        self.refresh_glance()?;
+                    }
+                }
+            }
+            Event::TabRenderer(id, generation, renderer) => {
+                if let Some(t) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == id && t.generation == generation)
+                {
+                    t.insights.memory = renderer.memory();
+                    t.insights.renderer = Some(renderer);
+                    if self.glance == Some(id) {
+                        self.refresh_glance()?;
+                    }
+                }
+            }
+            Event::TabHeapSample(id, generation) => self.read_preview_heap(id, generation),
+            Event::TabMemory(id, generation, ram) => {
+                if let Some(t) = self
+                    .tabs
+                    .iter_mut()
+                    .chain(
+                        self.spaces
+                            .parked
+                            .values_mut()
+                            .flat_map(|d| d.tabs.iter_mut()),
+                    )
+                    .find(|t| t.id == id && t.generation == generation)
+                {
+                    if t.insights.renderer.is_none() {
+                        t.insights.memory = ram;
+                    }
+                    if self.glance == Some(id) {
+                        self.refresh_glance()?;
+                    }
                 }
             }
             Event::Picture(id, generation, stream) => {
@@ -1769,6 +2098,7 @@ impl App {
                     .tabs
                     .iter_mut()
                     .chain(self.side_panel.iter_mut())
+                    .chain(self.assistant_tabs.iter_mut())
                     .chain(self.peek.iter_mut().map(|p| &mut p.page))
                     .chain(self.spaces.parked.values_mut().flat_map(|d| d.pages_mut()))
                     .find(|t| t.id == id)
@@ -1804,10 +2134,15 @@ impl App {
             }
             Event::Welcome(id, key) => self.welcome_action(id, &key)?,
             Event::Title(id, title) => {
+                if self.quick_window && self.current().is_some_and(|t| t.id == id) {
+                    let caption = wide(&format!("{title} — Silune"));
+                    let _ = SetWindowTextW(self.hwnd, PCWSTR(caption.as_ptr()));
+                }
                 if let Some(t) = self
                     .tabs
                     .iter_mut()
                     .chain(self.side_panel.iter_mut())
+                    .chain(self.assistant_tabs.iter_mut())
                     .chain(self.peek.iter_mut().map(|p| &mut p.page))
                     .chain(self.spaces.parked.values_mut().flat_map(|d| d.pages_mut()))
                     .find(|t| t.id == id)
@@ -1826,34 +2161,51 @@ impl App {
                 }
                 self.invalidate();
             }
-            Event::Loading(id, navigation) => {
+            Event::Loading(id, navigation, address) => {
                 if let Some(t) = self
                     .tabs
                     .iter_mut()
                     .chain(self.side_panel.iter_mut())
+                    .chain(self.assistant_tabs.iter_mut())
                     .chain(self.peek.iter_mut().map(|p| &mut p.page))
                     .chain(self.spaces.parked.values_mut().flat_map(|d| d.pages_mut()))
                     .find(|t| t.id == id)
                 {
+                    if pin_navigation::diverted(t, navigation, false) {
+                        return Ok(());
+                    }
                     t.generation += 1;
                     t.document_title.clear();
+                    t.insights = Default::default();
                     t.picture = None;
                     t.capturing = false;
                     t.progress.start(navigation);
-                    t.icon = None;
+                    t.icon = favicon::cached(
+                        &self.library,
+                        &self.graphics,
+                        t.history_store.get(),
+                        &address,
+                        self.preferences.dark,
+                    );
+                }
+                if self.glance == Some(id) {
+                    self.refresh_glance()?;
                 }
             }
             Event::Content(id, navigation) => {
+                self.media_chrome.forget(id);
                 self.workspace.link_run.navigated(id);
                 let motion = self.chrome_motion();
                 if let Some(t) = self
                     .tabs
                     .iter_mut()
                     .chain(self.side_panel.iter_mut())
+                    .chain(self.assistant_tabs.iter_mut())
                     .chain(self.peek.iter_mut().map(|p| &mut p.page))
                     .chain(self.spaces.parked.values_mut().flat_map(|d| d.pages_mut()))
                     .find(|t| t.id == id)
                 {
+                    t.reading_percent = 0;
                     t.progress.content(navigation);
                     if motion {
                         SetTimer(Some(self.hwnd), 4, 16, None);
@@ -1861,6 +2213,7 @@ impl App {
                 }
             }
             Event::Loaded(id, navigation, success, error) => {
+                let diverted;
                 if success && self.workspace.on(workspace_settings::Item::Shapes) {
                     if let Some(tab) = self.pages().find(|tab| tab.id == id) {
                         self.arm_shape_undo(tab)?;
@@ -1871,17 +2224,19 @@ impl App {
                     .tabs
                     .iter_mut()
                     .chain(self.side_panel.iter_mut())
+                    .chain(self.assistant_tabs.iter_mut())
                     .chain(self.peek.iter_mut().map(|p| &mut p.page))
                     .chain(self.spaces.parked.values_mut().flat_map(|d| d.pages_mut()))
                     .find(|t| t.id == id)
                 {
-                    if !t.progress.finish(navigation) {
+                    diverted = pin_navigation::diverted(t, navigation, true);
+                    if !t.progress.finish(navigation) && !diverted {
                         return Ok(());
                     }
                     if motion {
                         SetTimer(Some(self.hwnd), 4, 16, None);
                     }
-                    if success {
+                    if success && !diverted && self.private_folder.is_none() {
                         library::save(
                             &self.library,
                             t.history_store.get(),
@@ -1895,6 +2250,20 @@ impl App {
                     return Ok(());
                 }
                 if success {
+                    self.refresh_history(id)?;
+                    self.finish_history_view(id)?;
+                }
+                if diverted {
+                    self.request_icon(id)?;
+                    self.invalidate();
+                    return Ok(());
+                }
+                if success {
+                    let hovered = self.glance == Some(id);
+                    self.read_preview_metadata(id, hovered);
+                    if hovered {
+                        self.read_preview_memory(id);
+                    }
                     let _ = self.discover_search_site(id);
                     if self.current().is_some_and(|t| t.id == id) {
                         self.follow_find_page(true)?;
@@ -1907,7 +2276,9 @@ impl App {
                         self.apply_page_appearance(t)?;
                     }
                     let _ = self.request_icon(id);
-                    self.request_picture(id);
+                    if self.glance == Some(id) || self.tabs.iter().any(|t| t.id == id && t.pinned) {
+                        self.request_picture(id);
+                    }
                 }
                 if self.glance == Some(id) {
                     self.refresh_glance()?;
@@ -1959,12 +2330,13 @@ impl App {
                 }
             }
             Event::CloseTab(id) if self.peek.as_ref().is_some_and(|p| p.page.id == id) => {
-                self.finish_peek(id, false)?
+                self.finish_peek(id, peek::Command::Close)?
             }
             Event::CloseTab(id) if self.side_panel.as_ref().is_some_and(|p| p.id == id) => {
                 self.close_panel()
             }
             Event::CloseTab(id) => {
+                self.assistant_tabs.retain(|t| t.id != id);
                 if self.tabs.iter().any(|t| t.id == id) {
                     self.close_tab(id)?;
                 } else {
@@ -1995,7 +2367,12 @@ impl App {
             Event::PopupPath(id, path) => {
                 if let Some(popup) = self.popup.as_ref().filter(|p| p.id == id) {
                     if let Some(path) = path {
-                        if let Err(e) = popup.navigate(&path) {
+                        let owner_url = self
+                            .current()
+                            .filter(|tab| tab.id == popup.owner_tab)
+                            .and_then(|tab| tab.web.as_ref())
+                            .and_then(|web| browser::take_string(|p| web.Source(p)).ok());
+                        if let Err(e) = popup.navigate_action(&path, owner_url) {
                             self.popup.take();
                             return Err(e);
                         }
@@ -2022,6 +2399,7 @@ impl App {
                 self.store_offer.layout(self);
                 emit(self.hwnd, Event::ExtensionChanged(profile, result));
             }
+            Event::UpdateButton(menu) => update_button::activate(self, menu)?,
             Event::StoreAdd(tab, url) => self.install_store_offer(tab, &url)?,
             Event::StorePlacement(tab, id, placed) => {
                 self.store_offer.placement(self, tab, &id, placed)
@@ -2064,12 +2442,25 @@ impl App {
                 Err(e) => self.status = format!("Error changing extension: {e}"),
             },
             Event::BackSwipe(id, token) => self.finish_back_swipe(id, &token)?,
-            Event::PinnedLink(id, url) => {
+            Event::BackHistoryChanged(id) => {
+                if let Some(tab) = self
+                    .pages()
+                    .find(|tab| tab.id == id && tab.opener.is_some())
+                {
+                    self.apply_back_swipe(tab)?;
+                }
+            }
+            Event::PinDocumentReady(id) => {
+                if let Some(t) = self.pages().find(|t| t.id == id && t.pinned) {
+                    self.apply_pin_link_policy(t)?;
+                }
+            }
+            Event::PinnedLink(id, url, peek) => {
                 if self.current().is_some_and(|t| t.id == id && t.pinned) {
-                    if self.workspace.on(workspace_settings::Item::PinNewLinks) {
-                        self.open_site_link(id, url, false, false)?;
-                    } else if self.workspace.on(workspace_settings::Item::PinHome) {
+                    if peek && self.workspace.on(workspace_settings::Item::PinHome) {
                         self.show_peek(id, url)?;
+                    } else if !peek && self.workspace.on(workspace_settings::Item::PinNewLinks) {
+                        self.open_site_link(id, url, false, false)?;
                     }
                 }
             }
@@ -2079,7 +2470,31 @@ impl App {
                 if self.spaces.id != space {
                     self.switch_space(space)?;
                 }
-                self.add_tab(url)?;
+                self.open_foreground_destination(url)?;
+            }
+            Event::CompactCard(space, profile, id, key) => {
+                if self.quick_window
+                    && self.private_folder.is_none()
+                    && self.spaces.id == space
+                    && self.spaces.profile == profile
+                    && self
+                        .current()
+                        .is_some_and(|tab| tab.id == id && tab.profile == profile)
+                {
+                    self.compact_card_action(key)?;
+                }
+            }
+            Event::SelectInternal(space, profile, id, view) => {
+                if self.private_folder.is_none()
+                    && self.spaces.id == space
+                    && self.spaces.profile == profile
+                {
+                    if let Some(index) = self.tabs.iter().position(|t| {
+                        t.id == id && t.profile == profile && view.matches(t, self.spaces.store)
+                    }) {
+                        self.select_internal_page(index, view)?;
+                    }
+                }
             }
             Event::SelectExternal(space, id) => {
                 if self.spaces.id != space {
@@ -2091,6 +2506,17 @@ impl App {
             }
             Event::StyleRefresh => self.sync_site_styles()?,
             Event::TileEditor(hwnd, cmd) => self.finish_tile_editor(hwnd, cmd)?,
+            Event::OpenSteam(id, uri) => {
+                if self.pages().any(|tab| tab.id == id) {
+                    self.status = match desktop_settings::open_uri(self.hwnd, &uri) {
+                        Ok(()) => "Opened in Steam.".into(),
+                        Err(_) => {
+                            "Windows couldn't open Steam. Check that the Steam app is installed."
+                                .into()
+                        }
+                    };
+                }
+            }
             Event::Mail(source, uri, clicked) => {
                 if clicked {
                     self.open_mail(&uri, false)?;
@@ -2121,12 +2547,30 @@ impl App {
                 }
                 self.status = format!("Error: {text}");
             }
+            Event::PlayVideo(id, url) => {
+                if self.current().is_some_and(|t| t.id == id) {
+                    self.play_in_silune(Some(url))?;
+                }
+            }
+            Event::HideSelection(id) => {
+                if let Some(page) = self.pages().find(|page| page.id == id) {
+                    spoiler::hide_selection(page)?;
+                }
+            }
+            Event::Video(token, signal) => {
+                if self.video_event(token, signal).is_err() {
+                    self.end_video(Some("Using the site player."));
+                }
+            }
             Event::Notice(text) => self.status = text,
+            Event::PageAction(id, Action::Search) if self.focus_library_search(Some(id))? => {}
+            Event::PageAction(id, Action::Bookmark) => self.bookmark_page(id)?,
             Event::PageAction(id, action) => {
                 if self
                     .tabs
                     .iter()
                     .chain(self.side_panel.iter())
+                    .chain(self.assistant_tabs.iter())
                     .chain(self.peek.iter().map(|p| &p.page))
                     .any(|t| t.id == id)
                 {
@@ -2156,11 +2600,6 @@ impl App {
                 Err(e) => self.status = format!("Error applying extension site access: {e}"),
             },
             Event::ShieldProbe(ok) => self.smoke_results["site_blocking_toggle_pass"] = ok.into(),
-            Event::FloatStatus(id, playing, muted) => {
-                if let Some(p) = self.floating_video.as_ref().filter(|p| p.id == id) {
-                    p.labels(playing, muted);
-                }
-            }
             Event::FloatFlick(id, dx, dy) => {
                 if let Some(p) = self.floating_video.as_ref().filter(|p| p.id == id) {
                     p.flick(dx, dy)?;
@@ -2169,15 +2608,28 @@ impl App {
                     }
                 }
             }
+            Event::SitePictureInPicture(id) => floating_video::site_request(self, id)?,
             Event::FloatCandidate(c) => self.accept_float(c)?,
+            Event::FloatMounted(window, ready) => {
+                if let Some(player) = self.floating_video.as_ref().filter(|p| p.window == window) {
+                    if ready {
+                        player.present();
+                        emit(self.hwnd, Event::PictureState("open".into()));
+                    } else {
+                        self.float_command(floating_video::Command::Close)?;
+                    }
+                }
+            }
             Event::FloatControl(id, c) => {
                 if self.floating_video.as_ref().is_some_and(|p| p.id == id) {
                     self.float_command(c)?;
                 }
             }
-            Event::SystemFloatStarted(id) => {
+            Event::SystemFloatStarted(id, profile) => {
                 self.system_float = Some(id);
-                if GetForegroundWindow() == self.hwnd && self.current().is_some_and(|t| t.id == id)
+                if self.spaces.profile != profile
+                    || self.visible_in_deck(id)
+                        && !self.leaving_visible_monitor(GetForegroundWindow())
                 {
                     self.restore_system_player(id);
                 }
@@ -2189,12 +2641,28 @@ impl App {
                     self.status = "No video is available for picture-in-picture.".into();
                 }
             }
+            Event::DismissFolderPeek(panel) => self.dismiss_folder(panel),
+            Event::FolderPage(panel, item) => self.open_folder_page(panel, item)?,
+            Event::ReadingPosition(id, percent) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                    if tab.reading_percent != percent {
+                        tab.reading_percent = percent;
+                        if self.visual.on(visual_settings::Item::ReadingProgress) {
+                            self.invalidate();
+                        }
+                    }
+                }
+                return Ok(());
+            }
             Event::MediaSound(id, active) => {
                 self.update_sound(id, active);
                 self.invalidate();
             }
             Event::TrackDownload(profile, op) => self.transfers.track(profile, op),
             Event::DownloadAction(id, cmd) => self.download_action(id, &cmd)?,
+            Event::ArchiveRestore(id, key) => self.restore_archive_entry(id, &key)?,
+            Event::HistoryAction(id, token) => self.request_history_removal(id, &token)?,
+            Event::HistoryRemoval(id, token, rows) => self.remove_history_rows(id, token, &rows)?,
             Event::DownloadMotion(done) => self.download_motion(done),
             Event::NavigationMenu(menu) => self.navigation_menu(menu)?,
             Event::AppearanceProbe(ok) => {
@@ -2220,6 +2688,7 @@ impl App {
             Event::FieldChanged(typed, text) => self.field_changed(typed, text)?,
             Event::SettingsQueryChanged => {
                 self.settings_search.read(&self.language);
+                self.layout_settings_search();
                 self.invalidate();
             }
             Event::SavedPermissions(list) => self.edit_saved_permissions(list?)?,
@@ -2275,7 +2744,11 @@ impl App {
                     }
                 }
             }
-            Event::SiteProbe(ok) => {
+            Event::SiteProbe(None) => {
+                // The granted content script is waiting for its extension worker to reply.
+                self.smoke_site_pending = true;
+            }
+            Event::SiteProbe(Some(ok)) => {
                 self.smoke_results[match self.smoke_step {
                     41 => "allowed_extension_site_pass",
                     44 => "blocked_extension_site_pass",
@@ -2288,10 +2761,24 @@ impl App {
                 self.smoke_results["wallpaper_page_pass"] = ok.into();
                 self.smoke_step = 6;
             }
+            Event::SplitIdleProbe(pair, checked, started) => {
+                self.check_split_retirement(pair, checked, started)?
+            }
+            Event::CheckTwinIdle(id, generation, stamp) => {
+                self.check_twin_document(id, generation, stamp)?
+            }
             Event::IdleProbe(id, generation, close, safe) => {
                 self.apply_idle_probe(id, generation, close, safe)?
             }
-            Event::Suspended(id, generation, ok) => self.finish_suspension(id, generation, ok)?,
+            Event::ParkedPinChecked(id, generation, granted) => {
+                self.parked_pin_checked(id, generation, granted)?
+            }
+            Event::Suspended(id, generation, ok) => {
+                self.finish_suspension(id, generation, ok)?;
+                if self.glance == Some(id) {
+                    self.refresh_glance()?;
+                }
+            }
             Event::Probe(json) => {
                 let probe: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
                 if probe["done"] == true && self.smoke_step == 1 {
@@ -2397,6 +2884,9 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             return LRESULT(0);
         }
         if w.0 == VK_RETURN.0 as usize {
+            if l.0 & (1 << 30) != 0 {
+                return LRESULT(0);
+            }
             let length = GetWindowTextLengthW(hwnd).max(0) as usize;
             let mut buffer = vec![0u16; length + 1];
             let read = GetWindowTextW(hwnd, &mut buffer);
@@ -2435,7 +2925,7 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             })
         })
     {
-        emit(parent, Event::Action(Action::HideEdit));
+        emit(parent, Event::Action(Action::BlurEdit));
     }
     if msg == WM_IME_STARTCOMPOSITION {
         EDIT_COMPOSITION_START.with(|start| start.replace(Some(omnibox::field_text(hwnd))));
@@ -2466,11 +2956,40 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     result
 }
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == settings_access::SYNC {
+        settings_access::sync();
+        return LRESULT(0);
+    }
+    if msg == twin_idle::QUERY {
+        return APP.with(|a| {
+            a.try_borrow()
+                .ok()
+                .and_then(|app| app.as_ref().map(|app| app.twin_idle_reply(w.0 as i64)))
+                .unwrap_or(LRESULT(0))
+        });
+    }
+    if msg == WM_COMMAND && w.0 == compact_window::BUTTON_ID && l.0 != 0 {
+        emit(hwnd, Event::Action(Action::KeepCompact));
+        return LRESULT(0);
+    }
     if msg == WM_COMMAND
         && w.0 & 0xffff == panel_line::EDIT_ID
         && w.0 >> 16 == EN_KILLFOCUS as usize
     {
         let _ = ShowWindow(HWND(l.0 as _), SW_HIDE);
+        return LRESULT(0);
+    }
+    if msg == WM_COMMAND && w.0 == tab_strip::ID && l.0 != 0 {
+        emit(hwnd, Event::Action(Action::ToggleTabWrap));
+        return LRESULT(0);
+    }
+    if msg == WM_COMMAND && w.0 == update_button::ID && l.0 != 0 {
+        emit(hwnd, Event::UpdateButton(false));
+        return LRESULT(0);
+    }
+    if msg == WM_CONTEXTMENU && w.0 != 0 && GetDlgCtrlID(HWND(w.0 as _)) == update_button::ID as i32
+    {
+        emit(hwnd, Event::UpdateButton(true));
         return LRESULT(0);
     }
     if msg == WM_COMMAND && w.0 == store_offer::BUTTON_ID && l.0 != 0 {
@@ -2484,7 +3003,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         return LRESULT(0);
     }
     if msg == WM_COPYDATA {
-        return external_links::receive(l);
+        return tab_drop::receive(l).unwrap_or_else(|| external_links::receive(l));
+    }
+    if msg == WM_DRAWITEM && w.0 == engine_suggestions::LIST_ID && l.0 != 0 {
+        suggestion_list::draw(&*(l.0 as *const DRAWITEMSTRUCT));
+        return LRESULT(1);
+    }
+    if msg == WM_CTLCOLORLISTBOX {
+        return native_bubbles::control_color(HDC(w.0 as _));
     }
     if msg == WM_COMMAND
         && w.0 & 0xffff == engine_suggestions::LIST_ID
@@ -2499,6 +3025,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     {
         emit(hwnd, Event::SettingsQueryChanged);
         return LRESULT(0);
+    }
+    if msg == WM_COMMAND
+        && (w.0 & 0xffff) == settings_search::FIELD_ID
+        && (w.0 >> 16) == EN_SETFOCUS as usize
+    {
+        APP.with(|cell| {
+            if let Ok(mut state) = cell.try_borrow_mut() {
+                if let Some(app) = state.as_mut() {
+                    if app.settings_open && GetFocus() == app.settings_search.edit {
+                        app.focus_settings_search(false);
+                    }
+                }
+            }
+        });
     }
     if msg == WM_NCCALCSIZE && w.0 != 0 {
         if IsZoomed(hwnd).as_bool() {
@@ -2517,7 +3057,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         let p = &mut *(l.0 as *mut MINMAXINFO);
         let s = GetDpiForWindow(hwnd) as f32 / 96.;
         p.ptMinTrackSize = POINT {
-            x: (if COMPACT_WINDOW.get() { 400. } else { 800. } * s) as i32,
+            x: (if COMPACT_WINDOW.get() {
+                400.
+            } else {
+                resize_snap::MIN_WINDOW_DIP
+            } * s) as i32,
             y: (if COMPACT_WINDOW.get() { 320. } else { 560. } * s) as i32,
         };
         return LRESULT(0);
@@ -2544,7 +3088,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             };
             APP.with(|a| {
                 if let Some(app) = a.borrow_mut().as_mut() {
+                    let controller = match &event {
+                        Event::Controller(id, _) => Some(*id),
+                        _ => None,
+                    };
                     if let Err(e) = app.event(event) {
+                        if let Some(id) = controller {
+                            app.reject_arrival(id);
+                        }
                         app.status = format!("Error: {e}");
                         app.invalidate();
                     }
@@ -2574,12 +3125,35 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
         return LRESULT(0);
     }
-    // Win32 can re-enter during SetFocus/SetWindowPos. Do not retain a second mutable borrow.
+    // ShowWindow and SetWindowPos send WM_SIZE synchronously. A toolbar
+    // command already owns App at that point, so read the final client bounds
+    // on the queue after the operation instead of losing the resize.
     let handled = APP.with(|cell| {
         let Ok(mut borrowed) = cell.try_borrow_mut() else {
+            if msg == WM_SIZE && w.0 != SIZE_MINIMIZED as usize {
+                let pending =
+                    EVENTS.with(|q| q.borrow().iter().any(|e| matches!(e, Event::WindowResized)));
+                if !pending {
+                    emit(hwnd, Event::WindowResized);
+                }
+                return Some(LRESULT(0));
+            }
             return None;
         };
         let app = borrowed.as_mut()?;
+        if (app.tab_drag.is_some() || app.batch_drag.is_some())
+            && (matches!(msg, WM_SIZE | WM_DPICHANGED | WM_MOUSEWHEEL)
+                || msg == WM_ACTIVATE && w.0 & 0xffff == 0)
+        {
+            let capturing = app.tab_drag_capturing();
+            app.cancel_drag_viewport();
+            if capturing {
+                app.pressed = -1;
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+            }
+        }
         if msg == WM_LBUTTONDOWN && app.tile_editor.is_some() {
             app.tile_editor = None;
         }
@@ -2589,7 +3163,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             app.desktop.recording = false;
             app.invalidate();
         }
+        if msg == WM_PARENTNOTIFY
+            && matches!(
+                (w.0 & 0xffff) as u32,
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+            )
+        {
+            app.folder_input(hwnd);
+        }
         if msg == WM_CLOSE {
+            if !app.departures.is_empty() {
+                app.close_after_departure = true;
+                return Some(LRESULT(0));
+            }
             app.remember_window_position();
         }
         match msg {
@@ -2605,10 +3191,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
             WM_KEYDOWN
                 if w.0 == VK_ESCAPE.0 as usize
-                    && app.peek.as_ref().is_some_and(|p| p.page.id != 0) =>
+                    && app.peek.as_ref().is_some_and(|p| p.is_visible()) =>
             {
                 if let Some(id) = app.peek.as_ref().map(|p| p.page.id) {
-                    let _ = app.finish_peek(id, false);
+                    let _ = app.finish_peek(id, peek::Command::Close);
                 }
                 Some(LRESULT(0))
             }
@@ -2618,11 +3204,47 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 }
                 Some(LRESULT(0))
             }
-            WM_SETTINGCHANGE => {
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+                if let Some(motion) = visual_effects::windows_motion() {
+                    if app.motion != motion {
+                        app.motion = motion;
+                        app.sync_effects();
+                        app.effects.lens.clear();
+                        app.layout();
+                        app.invalidate();
+                    }
+                }
                 let _ = app.follow_windows_appearance();
+                if app.refresh_chrome_palette() {
+                    let _ = app.refresh_page_controls();
+                    if app.glance_visible() {
+                        let _ = app.refresh_glance();
+                    }
+                    app.invalidate();
+                }
+                None
+            }
+            WM_ENTERSIZEMOVE => {
+                app.resize_gesture = resize_snap::Gesture::begin(app);
+                None
+            }
+            WM_EXITSIZEMOVE => {
+                app.resize_gesture = None;
+                None
+            }
+            WM_SIZING if l.0 != 0 => {
+                let proposed = &mut *(l.0 as *mut RECT);
+                app.resize_gesture
+                    .as_ref()
+                    .is_some_and(|gesture| gesture.adjust(app, w.0 as u32, proposed))
+                    .then_some(LRESULT(1))
+            }
+            WM_MOVE => {
+                app.hide_glance();
                 None
             }
             WM_SIZE => {
+                app.hide_glance();
                 if w.0 != SIZE_MINIMIZED as usize {
                     app.resize();
                 }
@@ -2634,7 +3256,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 }
                 Some(LRESULT(0))
             }
+            settings_access::ACTION => {
+                if let Err(e) = settings_access::handle_actions(app) {
+                    app.status = e.to_string();
+                }
+                Some(LRESULT(0))
+            }
             WM_PAINT => {
+                settings_access::schedule(hwnd, app.settings_open);
                 let mut ps = PAINTSTRUCT::default();
                 BeginPaint(hwnd, &mut ps);
                 if let Err(e) = app.paint() {
@@ -2643,21 +3272,37 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 let _ = EndPaint(hwnd, &ps);
                 Some(LRESULT(0))
             }
+            WM_SETCURSOR if app.drag_blocked() => {
+                let _ = SetCursor(LoadCursorW(None, IDC_NO).ok());
+                Some(LRESULT(1))
+            }
             WM_SETCURSOR if w.0 == hwnd.0 as usize && l.0 as u16 == HTCLIENT as u16 => {
                 let mut p = POINT::default();
                 if GetCursorPos(&mut p).is_ok() && ScreenToClient(hwnd, &mut p).as_bool() {
                     let x = p.x as f32 / app.scale;
-                    let hit = app.hit(x, p.y as f32 / app.scale);
-                    let cursor =
-                        if app.on_side_edge(x) || app.on_panel_divider(x, p.y as f32 / app.scale) {
-                            IDC_SIZEWE
-                        } else if hit < 0 {
-                            return None;
-                        } else if app.control_state(hit).disabled {
-                            IDC_NO
-                        } else {
-                            IDC_HAND
-                        };
+                    let y = p.y as f32 / app.scale;
+                    let hit = app.hit(x, y);
+                    if matches!(app.dragging_side, Some(sidebar_resize::DragOrigin::Handle))
+                        || (app.dragging_side.is_none()
+                            && !app.dragging_panel
+                            && app.on_side_handle(x, y))
+                    {
+                        SetCursor(sidebar_resize::hand_cursor(app.dragging_side.is_some()));
+                        return Some(LRESULT(1));
+                    }
+                    let cursor = if app.dragging_side.is_some()
+                        || app.dragging_panel
+                        || app.on_side_edge(x, y)
+                        || app.on_panel_divider(x, y)
+                    {
+                        IDC_SIZEWE
+                    } else if hit < 0 {
+                        return None;
+                    } else if app.control_state(hit).disabled {
+                        IDC_NO
+                    } else {
+                        IDC_HAND
+                    };
                     let _ = SetCursor(LoadCursorW(None, cursor).ok());
                     Some(LRESULT(1))
                 } else {
@@ -2671,6 +3316,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 ) =>
             {
                 app.dragging_panel = true;
+                SetCursor(LoadCursorW(None, IDC_SIZEWE).ok());
                 SetCapture(hwnd);
                 Some(LRESULT(0))
             }
@@ -2695,28 +3341,62 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 app.dragging_panel = false;
                 Some(LRESULT(0))
             }
-            WM_LBUTTONDOWN if app.on_side_edge(l.0 as i16 as f32 / app.scale) => {
+            WM_LBUTTONDOWN
+                if app.on_side_edge(
+                    l.0 as i16 as f32 / app.scale,
+                    (l.0 >> 16) as i16 as f32 / app.scale,
+                ) =>
+            {
                 app.hide_glance();
-                app.dragging_side = true;
+                let x = l.0 as i16 as f32 / app.scale;
+                let y = (l.0 >> 16) as i16 as f32 / app.scale;
+                app.dragging_side = Some(if app.on_side_handle(x, y) {
+                    SetCursor(sidebar_resize::hand_cursor(true));
+                    sidebar_resize::DragOrigin::Handle
+                } else {
+                    SetCursor(LoadCursorW(None, IDC_SIZEWE).ok());
+                    sidebar_resize::DragOrigin::Edge
+                });
                 SetCapture(hwnd);
+                app.invalidate();
                 Some(LRESULT(0))
             }
-            WM_MOUSEMOVE if app.dragging_side => {
-                app.preferences.side_width = app
-                    .distance_from_column_edge(l.0 as i16 as f32 / app.scale)
-                    .clamp(176., 440.);
+            WM_MOUSEMOVE if app.dragging_side.is_some() => {
+                let width = app.distance_from_column_edge(l.0 as i16 as f32 / app.scale);
+                let width =
+                    sidebar_resize::drag_width(width, app.preferences.side_width, app.edge_mode());
+                if width == app.preferences.side_width {
+                    return Some(LRESULT(0));
+                }
+                app.preferences.side_width = width;
                 app.reveal_active();
                 app.layout();
                 app.invalidate();
                 Some(LRESULT(0))
             }
-            WM_LBUTTONUP if app.dragging_side => {
-                app.dragging_side = false;
+            WM_LBUTTONUP if app.dragging_side.is_some() => {
+                app.dragging_side = None;
                 let _ = ReleaseCapture();
+                let mut p = POINT::default();
+                if GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == hwnd {
+                    let _ = PostMessageW(
+                        Some(hwnd),
+                        WM_SETCURSOR,
+                        WPARAM(hwnd.0 as usize),
+                        LPARAM(HTCLIENT as isize),
+                    );
+                }
+                app.track_side_handle(
+                    l.0 as i16 as f32 / app.scale,
+                    (l.0 >> 16) as i16 as f32 / app.scale,
+                );
+                app.invalidate();
                 Some(LRESULT(0))
             }
-            WM_CAPTURECHANGED if app.dragging_side => {
-                app.dragging_side = false;
+            WM_CAPTURECHANGED if app.dragging_side.is_some() => {
+                app.dragging_side = None;
+                app.track_side_handle(-1., -1.);
+                app.invalidate();
                 Some(LRESULT(0))
             }
             WM_LBUTTONDBLCLK
@@ -2756,15 +3436,97 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 );
                 Some(LRESULT(0))
             }
+            WM_LBUTTONDOWN
+                if app.settings_open
+                    && app.hit(
+                        l.0 as i16 as f32 / app.scale,
+                        (l.0 >> 16) as i16 as f32 / app.scale,
+                    ) == 9821 =>
+            {
+                app.begin_settings_preview();
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE | WM_KEYUP
+                if app.settings_search.previewing =>
+            {
+                app.settings_search.previewing = false;
+                app.settings_open = true;
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+                app.layout();
+                app.invalidate();
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONDOWN if app.begin_intensity_drag(l) => Some(LRESULT(0)),
+            WM_MOUSEMOVE if app.intensity_drag.is_some() => {
+                app.move_intensity_drag(l);
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONUP if app.intensity_drag.is_some() => {
+                app.move_intensity_drag(l);
+                let (_, _, value) = app.intensity_drag.take().unwrap();
+                let _ = ReleaseCapture();
+                if let Err(e) = app.commit_intensity(value) {
+                    app.invalidate();
+                    app.status = format!("{e}");
+                }
+                Some(LRESULT(0))
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE | WM_KEYDOWN
+                if app.intensity_drag.is_some()
+                    && (msg != WM_KEYDOWN || w.0 == VK_ESCAPE.0 as usize) =>
+            {
+                app.intensity_drag = None;
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+                app.invalidate();
+                Some(LRESULT(0))
+            }
+            WM_KEYDOWN
+                if w.0 == VK_ESCAPE.0 as usize
+                    && !app.tab_drag_capturing()
+                    && !app.selected_tabs.is_empty()
+                    && !app.field_open
+                    && !app.settings_open =>
+            {
+                app.selected_tabs.clear();
+                app.invalidate();
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONDOWN if app.begin_detach_trial(l) => Some(LRESULT(0)),
+            WM_LBUTTONUP if app.detach_trial.take().is_some() => {
+                let _ = ReleaseCapture();
+                app.invalidate();
+                Some(LRESULT(0))
+            }
+            WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize && app.detach_trial.is_some() => {
+                app.detach_trial = None;
+                let _ = ReleaseCapture();
+                app.invalidate();
+                Some(LRESULT(0))
+            }
             WM_LBUTTONDOWN => {
                 app.clear_close_undo();
+                app.hide_glance();
                 let hit = app.hit(
                     l.0 as i16 as f32 / app.scale,
                     (l.0 >> 16) as i16 as f32 / app.scale,
                 );
-                app.settings_focus = -1;
+                if app.settings_open && matches!(hit, 2 | 25 | 3000..=4999 | 9300..=9308 | settings_choices::FIRST..=settings_choices::LAST) {
+                    let _ = SetFocus(Some(hwnd));
+                    app.settings_focus = hit;
+                } else {
+                    app.settings_focus = -1;
+                }
                 if hit >= 0 && !app.control_state(hit).disabled {
                     app.pressed = hit;
+                    app.arm_tab_drag(
+                        hit,
+                        l.0 as i16 as f32 / app.scale,
+                        (l.0 >> 16) as i16 as f32 / app.scale,
+                    );
                     if navigation_menu::Direction::from_button(hit).is_some()
                         && app.visual.on(visual_settings::Item::HoldHistory)
                     {
@@ -2776,7 +3538,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 app.invalidate();
                 Some(LRESULT(0))
             }
-            WM_CAPTURECHANGED => {
+            WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize && app.tab_drag_capturing() => {
+                app.cancel_drag_viewport();
+                app.pressed = -1;
+                let _ = ReleaseCapture();
+                app.invalidate();
+                Some(LRESULT(0))
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                app.detach_trial = None;
+                if app.tab_drag_capturing() {
+                    app.cancel_drag_viewport();
+                    if msg == WM_CANCELMODE && GetCapture() == hwnd {
+                        let _ = ReleaseCapture();
+                    }
+                }
                 let _ = KillTimer(Some(hwnd), navigation_menu::HOLD_TIMER);
                 app.pressed = -1;
                 app.invalidate();
@@ -2797,13 +3573,39 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     _ => None,
                 }
             }
+            WM_NCMOUSEMOVE if app.preferences.horizontal && w.0 == HTCAPTION as usize => {
+                let mut point = POINT {
+                    x: l.0 as i16 as i32,
+                    y: (l.0 >> 16) as i16 as i32,
+                };
+                if ScreenToClient(hwnd, &mut point).as_bool() {
+                    app.track_strip_hover(point.x as f32 / app.scale, point.y as f32 / app.scale);
+                    let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        hwndTrack: hwnd,
+                        ..Default::default()
+                    });
+                }
+                None
+            }
+            WM_NCMOUSELEAVE => {
+                app.track_strip_hover(-1., -1.);
+                None
+            }
             WM_MOUSELEAVE => {
-                app.workspace.folder_card = None;
-                let _ = KillTimer(Some(hwnd), 72);
+                app.track_side_handle(-1., -1.);
+                app.track_strip_hover(-1., -1.);
+                let _ = KillTimer(Some(hwnd), folder_peek::OPEN);
                 app.hover = -1;
-                let _ = KillTimer(Some(hwnd), 3);
-                if app.glance.is_some() {
-                    SetTimer(Some(hwnd), 3, 120, None);
+                app.hide_glance();
+                app.invalidate();
+                Some(LRESULT(0))
+            }
+            WM_MOUSEMOVE if app.detach_trial.is_some() => {
+                let x = l.0 as i16 as f32 / app.scale;
+                if let Some((start, d)) = &mut app.detach_trial {
+                    *d = x - *start;
                 }
                 app.invalidate();
                 Some(LRESULT(0))
@@ -2817,38 +3619,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 });
                 let x = (l.0 as i16) as f32 / app.scale;
                 let y = ((l.0 >> 16) as i16) as f32 / app.scale;
+                app.track_side_handle(x, y);
+                app.track_footer(x, y);
+                app.track_strip_hover(x, y);
+                if app.track_tab_drag(x, y) {
+                    return Some(LRESULT(0));
+                }
                 if app.workspace.cycle.visible {
                     app.hover_cycle(x, y);
                     return Some(LRESULT(0));
                 }
                 let hover = app.hit(x, y);
+                app.track_glance(hover, x, y);
                 if app.hover != hover {
-                    let _ = KillTimer(Some(hwnd), 72);
-                    if !(18000..18032).contains(&hover) {
-                        app.workspace.folder_card = None;
-                    }
-                    if app.workspace.on(workspace_settings::Item::FolderPeek)
-                        && hover >= 20000
-                        && app.folder_label((hover - 20000) as usize).1
-                    {
-                        SetTimer(Some(hwnd), 72, 500, None);
-                    }
-                    let delay = if app.glance.is_some() { 80 } else { 600 };
-                    let _ = KillTimer(Some(hwnd), 3);
-                    if !app.preferences.hide_pin_previews
-                        && !app.preferences.horizontal
-                        && !app.settings_open
-                        && !app.field_open
-                        && (1000..2000).contains(&hover)
-                        && app
-                            .tabs
-                            .get((hover - 1000) as usize)
-                            .is_some_and(|t| t.pinned)
-                    {
-                        SetTimer(Some(hwnd), 3, delay, None);
-                    } else if app.glance.is_some() {
-                        SetTimer(Some(hwnd), 3, 120, None);
-                    }
+                    app.schedule_folder_peek(hover);
                     app.hover = hover;
                     app.invalidate();
                 }
@@ -2859,11 +3643,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 let y = ((l.0 >> 16) as i16) as f32 / app.scale;
                 let hit = app.hit(x, y);
                 let _ = KillTimer(Some(hwnd), navigation_menu::HOLD_TIMER);
+                let dragged = app.finish_tab_drag(x, y).unwrap_or_else(|error| {
+                    app.status = error.to_string();
+                    true
+                });
                 let pressed = std::mem::replace(&mut app.pressed, -1);
                 if GetCapture() == hwnd {
                     let _ = ReleaseCapture();
                 }
                 app.invalidate();
+                if dragged {
+                    app.hover = app.hit(x, y);
+                    return Some(LRESULT(0));
+                }
                 if pressed != hit
                     && (7000..7012).contains(&pressed)
                     && (7000..7012).contains(&hit)
@@ -2885,7 +3677,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 if pressed != hit || app.control_state(hit).disabled {
                     return Some(LRESULT(0));
                 }
-                if let Err(e) = app.click(x, y) {
+                if let Err(e) = app.click_with_modifiers(x, y, w.0 & 0x0008 != 0, w.0 & 0x0004 != 0)
+                {
                     app.status = format!("Error: {e}");
                 }
                 Some(LRESULT(0))
@@ -2906,18 +3699,22 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 None
             }
             WM_ACTIVATE if w.0 & 0xffff == 0 => {
-                if app.browser_options.get().auto_float_away
-                    && app.leaving_visible_monitor(HWND(l.0 as *mut _))
-                {
-                    app.float_playing_video();
+                if !app.workspace.cycle.ids.is_empty() {
+                    let _ = app.finish_cycle(false);
+                }
+                if app.browser_options.get().auto_float_away {
+                    SetTimer(Some(hwnd), floating_video::OCCLUSION_TIMER, 300, None);
                 }
                 let _ = app.sample_reading(true);
+                app.hide_folder_peek();
                 app.hide_glance();
                 Some(LRESULT(0))
             }
             WM_ACTIVATE => {
                 if w.0 & 0xffff != 0 {
                     app.update_state.refresh(&app.library);
+                    app.layout();
+                    app.invalidate();
                 }
                 app.reading = None;
                 None
@@ -2939,7 +3736,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     return Some(LRESULT(0));
                 }
                 if app.settings_open
-                    && !app.settings_search.query.is_empty()
+                    && app.settings_search.active()
                     && point.x as f32 / app.scale > app.left()
                 {
                     app.settings_search.travel(if delta < 0 { 1 } else { -1 });
@@ -2949,16 +3746,18 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 if app.settings_open && point.x as f32 / app.scale > app.left() {
                     let slice = app.settings_slice();
                     let end = app.visible_settings().len().saturating_sub(slice.len());
-                    app.settings_offset = slice
+                    let next = slice
                         .start
                         .saturating_add_signed(if delta < 0 { 1 } else { -1 })
                         .min(end);
+                    app.set_settings_offset(next);
                     app.invalidate();
                     return Some(LRESULT(0));
                 }
                 if (!app.preferences.horizontal
                     && app.distance_from_column_edge(point.x as f32 / app.scale) < app.side_width())
-                    || (app.preferences.horizontal && point.y as f32 / app.scale < 46.)
+                    || (app.preferences.horizontal
+                        && point.y as f32 / app.scale < app.base_page_top())
                 {
                     if delta < 0 {
                         app.tab_offset = (app.tab_offset + 1)
@@ -3001,36 +3800,104 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     HTLEFT
                 } else if !IsZoomed(hwnd).as_bool() && x > app.width - 6. {
                     HTRIGHT
-                } else if y < 42. && app.hit(x, y) == -1 {
+                } else if y < 42. && !app.on_side_edge(x, y) && app.hit(x, y) == -1 {
                     HTCAPTION
                 } else {
                     HTCLIENT
                 };
                 Some(LRESULT(hit as isize))
             }
-            WM_CTLCOLOREDIT => {
-                let dc = HDC(w.0 as _);
-                SetTextColor(
-                    dc,
-                    COLORREF(if app.preferences.dark {
-                        0xededed
-                    } else {
-                        0x171717
-                    }),
-                );
-                SetBkColor(
-                    dc,
-                    COLORREF(if app.preferences.dark {
-                        0x2d2d2d
-                    } else {
-                        0xffffff
-                    }),
-                );
-                Some(LRESULT(app.edit_brush.0 as isize))
-            }
+            WM_CTLCOLOREDIT => Some(native_bubbles::edit_color(HDC(w.0 as _))),
             WM_POWERBROADCAST => {
                 app.refresh_power();
                 None
+            }
+            WM_TIMER if w.0 == floating_video::OCCLUSION_TIMER => {
+                let other = GetForegroundWindow();
+                if other == hwnd || !app.browser_options.get().auto_float_away {
+                    let _ = KillTimer(Some(hwnd), w.0);
+                } else if app.leaving_visible_monitor(other) {
+                    let _ = KillTimer(Some(hwnd), w.0);
+                    app.float_playing_video();
+                }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if w.0 == tab_motion::TIMER => {
+                app.tick_tab_motion();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if w.0 == peek::FADE_TIMER => {
+                app.tick_peek_backdrop();
+                Some(LRESULT(0))
+            }
+            drop_preview::REPLY | drop_preview::ANCHOR => {
+                app.contact_reply(msg, w.0, l);
+                Some(LRESULT(0))
+            }
+            drop_preview::MOVE | drop_preview::LEAVE | drop_preview::RELEASE => {
+                app.peer_preview_message(msg, w.0, l);
+                Some(LRESULT(0))
+            }
+            tab_strip::INPUT_CHANGED => {
+                app.wrap_control_input(w.0 as u32);
+                Some(LRESULT(0))
+            }
+            WM_MOUSEHOVER => {
+                let x = l.0 as i16 as f32 / app.scale;
+                let y = (l.0 >> 16) as i16 as f32 / app.scale;
+                if let Err(e) = app.footer_hovered(x, y) {
+                    app.status = e.to_string();
+                }
+                Some(LRESULT(0))
+            }
+            dev_reload::QUERY => Some(LRESULT(app.dev_reload_ready() as isize)),
+            footer_menu::COMMAND => {
+                if let Err(e) = app.footer_command(HWND(l.0 as _), w.0 & 65535) {
+                    app.status = e.to_string();
+                }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if w.0 == sidebar_resize::TIMER => {
+                app.tick_side_handle();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if w.0 == footer_menu::TIMER => {
+                if let Err(e) = app.footer_tick() {
+                    app.dismiss_footer();
+                    app.status = e.to_string();
+                }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if w.0 == settings_search::REVEAL_TIMER => {
+                if app
+                    .settings_search
+                    .revealed
+                    .is_none_or(|start| start.elapsed().as_millis() >= 700)
+                {
+                    app.settings_search.revealed = None;
+                    let _ = KillTimer(Some(hwnd), settings_search::REVEAL_TIMER);
+                }
+                app.invalidate();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if w.0 == tab_strip::TIMER => {
+                app.tick_strip_wrap();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if w.0 == drop_preview::TIMER => {
+                app.peer_preview_tick();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if w.0 == tab_drag::TIMER => {
+                app.tab_drag_tick();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if w.0 == tab_window::TIMER => {
+                if let Err(e) = app.poll_departures() {
+                    app.status = e.to_string();
+                    app.invalidate();
+                }
+                Some(LRESULT(0))
             }
             WM_TIMER if w.0 == test_session::TIMER => {
                 app.poll_session();
@@ -3043,8 +3910,22 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 Some(LRESULT(0))
             }
             WM_TIMER => {
-                if w.0 == icloud_bookmarks::TIMER {
-                    if let Err(e) = app.finish_icloud_import() {
+                if w.0 == video_player::NOTICE_TIMER {
+                    let _ = KillTimer(Some(hwnd), video_player::NOTICE_TIMER);
+                    if app.status.starts_with("Using the site player") {
+                        app.status.clear();
+                        app.invalidate();
+                    }
+                    return Some(LRESULT(0));
+                }
+                if w.0 == video_player::TIMER {
+                    if app.video_tick().is_err() {
+                        app.end_video(Some("Using the site player."));
+                    }
+                    return Some(LRESULT(0));
+                }
+                if w.0 == browser_bookmarks::TIMER {
+                    if let Err(e) = app.finish_bookmark_import() {
                         app.status = e.message().to_string();
                         app.invalidate();
                     }
@@ -3074,16 +3955,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     }
                     return Some(LRESULT(0));
                 }
-                if w.0 == 72 {
-                    let _ = KillTimer(Some(hwnd), 72);
-                    let mut p = POINT::default();
-                    let _ = GetCursorPos(&mut p);
-                    let _ = ScreenToClient(hwnd, &mut p);
-                    let y = p.y as f32 / app.scale;
-                    let hit = app.hit(p.x as f32 / app.scale, y);
-                    if hit == app.hover && hit >= 20000 {
-                        app.workspace.folder_card = Some(((hit - 20000) as usize, y + 9.));
-                        app.invalidate();
+                if w.0 == folder_peek::OPEN || w.0 == folder_peek::WATCH {
+                    if let Err(error) = app.tick_folder_peek(w.0) {
+                        app.status = error.to_string();
                     }
                     return Some(LRESULT(0));
                 }
@@ -3110,7 +3984,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         app.status = e.to_string();
                     }
                     app.tick_bookmark_sync();
-                    if app.private_folder.is_none() && app.update_state.poll() {
+                    if app.private_folder.is_none()
+                        && app.smoke.is_none()
+                        && app.update_state.poll(&app.library)
+                    {
+                        app.layout();
                         if let Some(reason) = app.update_state.issue() {
                             app.status = reason.to_owned();
                         }
@@ -3128,49 +4006,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     }
                     app.invalidate();
                 } else if w.0 == 3 {
-                    let _ = KillTimer(Some(hwnd), 3);
-                    let mut pt = POINT::default();
-                    let _ = GetCursorPos(&mut pt);
-                    let _ = ScreenToClient(hwnd, &mut pt);
-                    let h = app.hit(pt.x as f32 / app.scale, pt.y as f32 / app.scale);
-                    let previous = app.glance;
-                    app.glance = (1000..2000)
-                        .contains(&h)
-                        .then(|| app.tabs.get((h - 1000) as usize))
-                        .flatten()
-                        .filter(|t| {
-                            t.pinned
-                                && !app.preferences.hide_pin_previews
-                                && app.current().is_none_or(|a| a.id != t.id)
-                                && GetForegroundWindow() == hwnd
-                                && [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
-                                    .iter()
-                                    .all(|k| GetKeyState(k.0 as i32) >= 0)
-                        })
-                        .map(|t| t.id);
-                    if app.glance != previous {
-                        app.glance_wait = None;
-                        if let Some(id) = app.glance {
-                            app.request_picture(id);
-                            if app
-                                .tabs
-                                .iter()
-                                .any(|t| t.id == id && t.capturing && t.picture.is_none())
-                            {
-                                app.glance_wait = Some(Instant::now());
-                            }
-                        }
-                        let _ = app.refresh_glance();
-                        app.invalidate();
-                    } else if app.glance_wait.is_some() {
-                        let _ = app.refresh_glance();
-                    }
-                    if app.glance.is_some() {
-                        SetTimer(Some(hwnd), 3, 120, None);
-                    }
+                    let _ = app.glance_tick();
                 } else if w.0 == 2 {
-                    if app.glide.is_none_or(visual_effects::LensMotion::settled) {
-                        app.glide = None;
+                    if app.effects.lens.settle() {
                         let _ = KillTimer(Some(hwnd), 2);
                     }
                     app.invalidate();
@@ -3191,6 +4029,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 let x = (l.0 as i16) as f32 / app.scale;
                 let y = ((l.0 >> 16) as i16) as f32 / app.scale;
                 let hit = app.hit(x, y);
+                if hit == 6 {
+                    if let Err(e) = app.choose_panel_site(x, y) {
+                        app.status = e.to_string();
+                    }
+                    return Some(LRESULT(0));
+                }
                 if (extensions::FIRST_PIN..=extensions::LAST_PIN).contains(&hit) {
                     if let Err(e) =
                         app.manage_extension((hit - extensions::FIRST_PIN) as usize, x, y)
@@ -3233,12 +4077,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
 }
 
 unsafe fn run() -> Result<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = video_decoder::helper(&args) {
+        return Ok(code);
+    }
     if portable_updates::startup().map_err(|e| Error::new(E_FAIL, e.to_string()))? {
         return Ok(0);
     }
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|arg| arg == "--open-links")
         && (args.len() < 3
             || args[2..]
@@ -3277,12 +4124,18 @@ unsafe fn run() -> Result<i32> {
         .windows(2)
         .find(|p| p[0] == "--smoke-test")
         .map(|p| PathBuf::from(&p[1]));
-    let private =
-        if session_config.is_some() || smoke.is_none() && args.iter().any(|s| s == "--private") {
-            Some(private_window::Directory::create()?)
-        } else {
-            None
-        };
+    let arrival = if args.get(1).is_some_and(|s| s == "--take-tab") {
+        Some(tab_window::Arrival::read()?)
+    } else {
+        None
+    };
+    let private = if let Some(name) = arrival.as_ref().and_then(|a| a.private_session.as_deref()) {
+        Some(private_window::Directory::shared(name)?)
+    } else if session_config.is_some() || smoke.is_none() && args.iter().any(|s| s == "--private") {
+        Some(private_window::Directory::create()?)
+    } else {
+        None
+    };
     let folder = if let Some(dir) = &private {
         dir.path().join("WebView2")
     } else if smoke.is_some() {
@@ -3302,6 +4155,7 @@ unsafe fn run() -> Result<i32> {
         hInstance: instance,
         lpfnWndProc: Some(window_proc),
         lpszClassName: w!("AerisPrototypeWindow"),
+        hIcon: LoadIconW(Some(instance), PCWSTR(101 as *const u16))?,
         hCursor: LoadCursorW(None, IDC_ARROW)?,
         ..Default::default()
     };
@@ -3334,12 +4188,34 @@ unsafe fn run() -> Result<i32> {
         Some(instance),
         None,
     )?;
+    if let Some(packet) = &arrival {
+        let [left, top, width, height] = packet.bounds;
+        SetWindowPos(
+            hwnd,
+            None,
+            left,
+            top,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        )?;
+    }
     let (slot, _window_lock) = windows_sync::claim_slot(&folder)?;
     let mut app = App::new(
         hwnd,
         smoke.clone(),
         private.as_ref().map(|dir| dir.path().to_owned()),
     )?;
+    if slot == 1
+        && args.len() == 1
+        && quit::peer_windows(hwnd).is_empty()
+        && app.update_state.apply_on_launch(&app.library)
+    {
+        drop(app);
+        let _ = DestroyWindow(hwnd);
+        CoUninitialize();
+        return Ok(0);
+    }
     if let Some(config) = session_config {
         let Some(session) = test_session::Session::start(config, hwnd)? else {
             return Ok(0);
@@ -3350,7 +4226,11 @@ unsafe fn run() -> Result<i32> {
         quit::register(hwnd)?;
     }
     app.quick_window = quick;
+    if quick {
+        compact_window::create_button(hwnd)?;
+    }
     app.window_slot = slot;
+    app.arrival = arrival;
     app.start_window_history().map_err(spaces::database_error)?;
     let motion = app.motion && !app.stored_scroll_disabled()?;
     let (passkeys, _passkey_lifetime) = browser::runtime_passkeys(
@@ -3390,6 +4270,23 @@ unsafe fn run() -> Result<i32> {
     let mut msg = MSG::default();
     let code = loop {
         let state = GetMessageW(&mut msg, None, 0, 0);
+        if matches!(
+            msg.message,
+            WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_KILLFOCUS
+        ) {
+            APP.with(|slot| {
+                if let Ok(app) = slot.try_borrow() {
+                    if let Some(app) = app.as_ref() {
+                        if app.settings_open || app.workspace.cycle.visible {
+                            app.invalidate();
+                        }
+                        if IsWindowVisible(app.suggestions.list).as_bool() {
+                            let _ = InvalidateRect(Some(app.suggestions.list), None, false);
+                        }
+                    }
+                }
+            });
+        }
         if state.0 <= 0 {
             break if state.0 < 0 { 1 } else { msg.wParam.0 as i32 };
         }
@@ -3407,7 +4304,17 @@ unsafe fn run() -> Result<i32> {
             APP.with(|slot| {
                 if let Ok(mut app) = slot.try_borrow_mut() {
                     if let Some(app) = app.as_mut() {
+                        app.folder_input(msg.hwnd);
                         app.hide_glance();
+                    }
+                }
+            });
+        }
+        if msg.message == WM_INPUT {
+            APP.with(|slot| {
+                if let Ok(mut state) = slot.try_borrow_mut() {
+                    if let Some(app) = state.as_mut() {
+                        app.folder_raw_input(&msg);
                     }
                 }
             });
@@ -3422,6 +4329,14 @@ unsafe fn run() -> Result<i32> {
             && matches!(msg.wParam.0, 0x11 | 0x12 | 0xa2..=0xa5)
         {
             let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+        if video_player::handle_key(&msg) {
+            continue;
+        }
+        if msg.message == WM_KEYDOWN
+            && (tab_strip::handle_key(&msg) || update_button::handle_key(&msg))
+        {
+            continue;
         }
         if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
             if APP.with(|c| {
@@ -3493,8 +4408,10 @@ unsafe fn run() -> Result<i32> {
                 cell.try_borrow_mut()
                     .ok()
                     .and_then(|mut app| {
-                        app.as_mut()
-                            .map(|app| app.grid_key(msg.wParam.0 as u32).unwrap_or(false))
+                        app.as_mut().map(|app| {
+                            app.grid_key(msg.wParam.0 as u32, (msg.lParam.0 & (1 << 30)) != 0)
+                                .unwrap_or(false)
+                        })
                     })
                     .unwrap_or(false)
             });
@@ -3529,7 +4446,8 @@ unsafe fn run() -> Result<i32> {
                     };
                     if !app.settings_open
                         || msg.hwnd != app.settings_search.edit
-                        || GetKeyState(VK_CONTROL.0 as i32) < 0
+                        || (GetKeyState(VK_CONTROL.0 as i32) < 0
+                            && msg.wParam.0 != VK_SPACE.0 as usize)
                         || GetKeyState(VK_MENU.0 as i32) < 0
                     {
                         return false;
@@ -3545,6 +4463,11 @@ unsafe fn run() -> Result<i32> {
                 continue;
             }
             if let Some(action) = browser::shortcut(msg.wParam.0 as u32) {
+                if matches!(action, Action::Fold | Action::Bookmark)
+                    && msg.lParam.0 & (1 << 30) != 0
+                {
+                    continue;
+                }
                 emit(hwnd, Event::Action(action));
                 continue;
             }
@@ -3554,7 +4477,10 @@ unsafe fn run() -> Result<i32> {
     };
     let _ = KillTimer(Some(hwnd), 1);
     APP.with(|a| {
-        if let Some(app) = a.borrow_mut().take() {
+        if let Some(mut app) = a.borrow_mut().take() {
+            if let Some((id, _)) = app.arrival_ack.as_ref() {
+                app.reject_arrival(*id);
+            }
             app.save_session()?;
             app.archive_window()?;
         }

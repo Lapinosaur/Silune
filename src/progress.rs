@@ -9,6 +9,10 @@ pub struct Progress {
 }
 
 impl Progress {
+    pub fn loading(&self) -> bool {
+        self.navigation.is_some()
+    }
+
     pub fn start(&mut self, id: u64) {
         if self.navigation != Some(id) {
             self.navigation = Some(id);

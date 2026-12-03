@@ -44,7 +44,13 @@ def run(exe):
                 def card():
                     point=round(65*scale)<<16 | round(72*scale)
                     user.PostMessageW(hwnd,0x205,0,point)
-                    menu(app.pid,hwnd,'Site Information')
+                    menu(app.pid,hwnd,'Site information')
+                card()
+                assert menu(app.pid,hwnd,'Copy address',choose=False)
+                from verify_menu_tree import rounded
+                rounded(windows(app.pid,"#32768")[0])
+                user.PostMessageW(hwnd,0x1f,0,0)
+                wait(lambda: not windows(app.pid,"#32768"), "site menu closed")
                 def select(choice):
                     card()
                     menu(app.pid,hwnd,choice)
@@ -57,7 +63,7 @@ def run(exe):
                     checks[name+'_deny_allow_ask']=True
                 base=seen['ratio']
                 for label,ratio in [('Zoom in',base*1.1),('Zoom out',base),('Zoom out',base/1.1),('Reset to',base)]:
-                    select('Page zoom')
+                    select('Zoom')
                     menu(app.pid,hwnd,label)
                     wait(lambda:abs(seen['ratio']-ratio)<.02,'zoom '+label)
                 checks['site_card_zoom_in_out_and_reset']=True

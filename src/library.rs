@@ -32,6 +32,14 @@ pub fn open(test: bool) -> rusqlite::Result<Connection> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS desktop_settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL)",
     )?;
+    // Record the first-run choice before creating the schema used to recognize older installs.
+    db.execute_batch(
+        "INSERT OR IGNORE INTO desktop_settings(key,value)
+         SELECT 'external_compact', NOT (
+             EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('spaces','session'))
+             OR EXISTS(SELECT 1 FROM desktop_settings WHERE key='welcome_complete')
+         )",
+    )?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS developer_sites(profile INTEGER,host TEXT,enabled INTEGER NOT NULL,PRIMARY KEY(profile,host))")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS external_link_scope(id INTEGER PRIMARY KEY,salt BLOB NOT NULL);INSERT OR IGNORE INTO external_link_scope VALUES(1,randomblob(32));")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS site_styles(profile INTEGER NOT NULL,host TEXT NOT NULL,css TEXT NOT NULL,enabled INTEGER NOT NULL,PRIMARY KEY(profile,host))")?;
@@ -42,12 +50,13 @@ pub fn open(test: bool) -> rusqlite::Result<Connection> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS site_zoom(profile INTEGER NOT NULL,host TEXT NOT NULL,percent INTEGER NOT NULL,PRIMARY KEY(profile,host))")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS home_tiles(id INTEGER PRIMARY KEY,profile INTEGER NOT NULL,url TEXT NOT NULL,title TEXT NOT NULL,position INTEGER NOT NULL,UNIQUE(profile,url))")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS hidden_items(profile INTEGER NOT NULL,host TEXT NOT NULL,selector TEXT NOT NULL,PRIMARY KEY(profile,host,selector))")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS hidden_content(profile INTEGER NOT NULL,host TEXT NOT NULL,family TEXT NOT NULL,identity TEXT NOT NULL,PRIMARY KEY(profile,host,family,identity))")?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS browser_options(name TEXT PRIMARY KEY,value INTEGER NOT NULL)",
     )?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS search_shortcuts(profile INTEGER NOT NULL,keyword TEXT NOT NULL,template TEXT NOT NULL,PRIMARY KEY(profile,keyword))")?;
     db.busy_timeout(std::time::Duration::from_secs(3))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS blocking_exceptions(profile INTEGER NOT NULL,host TEXT NOT NULL,PRIMARY KEY(profile,host))")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS blocking_exceptions(profile INTEGER NOT NULL,host TEXT NOT NULL,PRIMARY KEY(profile,host)); CREATE TABLE IF NOT EXISTS popup_exceptions(profile INTEGER NOT NULL,host TEXT NOT NULL,PRIMARY KEY(profile,host))")?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS tab_sharing(id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL,epoch INTEGER NOT NULL); INSERT OR IGNORE INTO tab_sharing VALUES(1,0,0); CREATE TABLE IF NOT EXISTS shared_tabs(id INTEGER PRIMARY KEY AUTOINCREMENT,space INTEGER NOT NULL,epoch INTEGER NOT NULL,url TEXT NOT NULL,group_name TEXT); CREATE TABLE IF NOT EXISTS pins(id INTEGER PRIMARY KEY AUTOINCREMENT,space INTEGER NOT NULL,home TEXT NOT NULL); CREATE TABLE IF NOT EXISTS window_decks(window INTEGER NOT NULL,space INTEGER NOT NULL,deck TEXT NOT NULL,PRIMARY KEY(window,space)); CREATE TABLE IF NOT EXISTS extension_access(profile INTEGER NOT NULL,id TEXT NOT NULL,folder TEXT NOT NULL,template TEXT NOT NULL,sites TEXT NOT NULL,PRIMARY KEY(profile,id)); CREATE TABLE IF NOT EXISTS recent_space(profile INTEGER PRIMARY KEY,space INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS isolated_spaces(space INTEGER PRIMARY KEY); CREATE TABLE IF NOT EXISTS space_colours(space INTEGER PRIMARY KEY,colour INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY,name TEXT NOT NULL); INSERT OR IGNORE INTO profiles VALUES(1,'Personal'); CREATE TABLE IF NOT EXISTS spaces(id INTEGER PRIMARY KEY,profile INTEGER NOT NULL,name TEXT NOT NULL,deck TEXT); INSERT OR IGNORE INTO spaces VALUES(1,1,'Home',NULL); CREATE TABLE IF NOT EXISTS wallpaper(id INTEGER PRIMARY KEY,jpeg BLOB NOT NULL); CREATE TABLE IF NOT EXISTS session(id INTEGER PRIMARY KEY,state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS entries(kind TEXT,url TEXT,title TEXT,PRIMARY KEY(kind,url));",
     )?;
@@ -58,8 +67,10 @@ pub fn open(test: bool) -> rusqlite::Result<Connection> {
     db.execute_batch(crate::password_vault::SCHEMA)?;
     db.execute_batch(crate::element_shapes::SCHEMA)?;
     db.execute_batch(crate::download_panel::SCHEMA)?;
+    db.execute_batch(crate::download_encoding::SCHEMA)?;
     db.execute_batch(crate::twin_history::SCHEMA)?;
     db.execute_batch(crate::twin_rows::SCHEMA)?;
+    db.execute_batch(crate::twin_idle::SCHEMA)?;
     db.execute_batch(crate::workspace_settings::SCHEMA)?;
     db.execute(
         "INSERT OR IGNORE INTO workspace_settings(key,value) VALUES('spaces',?)",
@@ -69,6 +80,8 @@ pub fn open(test: bool) -> rusqlite::Result<Connection> {
         CREATE TRIGGER IF NOT EXISTS forget_link_space AFTER DELETE ON spaces BEGIN
         DELETE FROM link_choices WHERE space=OLD.id; DELETE FROM space_routes WHERE space=OLD.id; END")?;
     db.execute_batch(crate::spaces_exchange::SCHEMA)?;
+    db.execute_batch(crate::spaces::PROFILE_SCHEMA)?;
+    db.execute_batch(crate::package_updates::SCHEMA)?;
     db.execute_batch(crate::pin_sharing::SCHEMA)?;
     db.execute_batch(crate::bookmarks_html::SCHEMA)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS library_revision(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL);
@@ -78,6 +91,10 @@ pub fn open(test: bool) -> rusqlite::Result<Connection> {
     crate::site_access::migrate(&db)?;
     crate::home_folder::migrate(&db)?;
     db.execute_batch(crate::local_places::SCHEMA)?;
+    db.execute_batch(crate::tab_archive::SCHEMA)?;
+    crate::tab_archive::prune(&db)?;
+    crate::history_panel::migrate(&db)?;
+    db.execute_batch(crate::favicon::SCHEMA)?;
     Ok(db)
 }
 pub fn save(
@@ -122,6 +139,8 @@ pub fn clear_histories(db: &Connection, stores: &[i64]) -> rusqlite::Result<()> 
         tx.execute("DELETE FROM learned_search_sites", [])?;
     }
     for store in stores {
+        tx.execute("DELETE FROM archived_tabs WHERE store=?", [store])?;
+        tx.execute("DELETE FROM tab_icons WHERE store=?", [store])?;
         tx.execute("DELETE FROM link_choices WHERE space IN (SELECT s.id FROM spaces s WHERE CASE WHEN EXISTS(SELECT 1 FROM isolated_spaces i WHERE i.space=s.id) THEN -s.id ELSE s.profile END=?1)", [store])?;
         tx.execute(
             "DELETE FROM entries WHERE kind=?",
@@ -161,15 +180,16 @@ pub fn render(
     control_style: &str,
 ) -> rusqlite::Result<String> {
     if kind == crate::welcome::PAGE {
-        return Ok(crate::welcome::document());
+        return Ok(crate::welcome::document("Apply", false, 0, control_style));
     }
     if kind == crate::release_notes::PAGE {
         return Ok(crate::release_notes::document(control_style));
     }
     let title = if kind == BOOK { "Bookmarks" } else { "History" };
-    let stylesheet = include_str!("internal-pages.css");
+    let stylesheet = crate::components::INTERNAL_PAGE_CSS;
+    let search = crate::keycaps::search_field("library-search", &format!("Search {title}"));
     let mut html = format!(
-        r#"<!doctype html><html lang=en><meta charset=utf-8><title>{title}</title><style>{stylesheet}</style><style id=aeris-control-style>{control_style}</style><body class=library><h1>{title}</h1><input type=search placeholder="Search {title}" aria-label="Search {title}"><main>"#
+        r#"<!doctype html><html lang=en><meta charset=utf-8><title>{title}</title><style>{stylesheet}</style><style id=aeris-control-style>{control_style}</style><body class=library><h1>{title}</h1>{search}<main>"#
     );
     let mut query =
         db.prepare("SELECT title,url FROM entries e WHERE kind=?1 AND (?2=0 OR NOT EXISTS(SELECT 1 FROM bookmark_locations f WHERE f.profile=?3 AND f.url=e.url)) ORDER BY rowid DESC LIMIT 2000")?;
@@ -198,7 +218,7 @@ pub fn render(
     }
     if count == 0 {
         html.push_str(if kind == BOOK {
-            "<p>No bookmarks yet. Press Ctrl+Shift+B on a page to save it.</p>"
+            "<p>No bookmarks yet. Save a page with <button data-silune-keys=\"Ctrl+Shift+B\" data-tip=\"Use this shortcut on the page you want to bookmark.\">Ctrl+Shift+B</button>.</p>"
         } else {
             "<p>No history yet.</p>"
         });
@@ -206,6 +226,9 @@ pub fn render(
     html.push_str("</main><script>");
     html.push_str(include_str!("../target/web/library-filter.js"));
     html.push_str("</script>");
+    if count == 0 && kind == BOOK {
+        crate::keycaps::install_html(&mut html);
+    }
     Ok(html)
 }
 #[cfg(test)]

@@ -1,0 +1,18 @@
+.silune-keys{display:inline-flex;align-items:center;gap:.18em;background:none;color:inherit;border:0;border-radius:.3em;padding:.1em .12em;vertical-align:baseline;font:inherit;cursor:pointer}
+.silune-keys:focus-visible{outline:2px solid Highlight;outline-offset:2px}
+.silune-keys kbd{display:inline-block;padding:.08em .34em;border:1px solid ButtonBorder;border-radius:.32em;background:ButtonFace;color:ButtonText;box-shadow:0 1px 0 ButtonBorder;font:500 .87em/1.4 "Segoe UI",system-ui,sans-serif;text-align:center}
+.silune-keys kbd[data-held],.silune-keys:active kbd{background:Highlight;color:HighlightText;box-shadow:none;transform:translateY(1px)}
+.silune-keys .plus{font-size:.75em;color:inherit}
+@media (hover:hover) {
+    button.silune-keys:hover kbd:not([data-held]) { outline: 1px solid ButtonText; background: color-mix(in srgb,Highlight 13%,ButtonFace); }
+    .silune-keys:active kbd { background: Highlight; }
+}
+
+.shortcut-field { position: relative; display: block; container-type: inline-size; }
+.shortcut-field input:not(:focus) { padding-inline-end: 5em; }
+.shortcut-field .field-shortcut { position: absolute; inset-inline-end: .6em; inset-block-start: 50%; transform: translateY(-50%); padding: 0; pointer-events: none; font-size: .9em; }
+.shortcut-field:focus-within .field-shortcut { display: none; }
+@container (max-width: 11em) {
+    .shortcut-field .field-shortcut { display: none; }
+    .shortcut-field input:not(:focus) { padding-inline-end: var(--control-inline, 12px); }
+}

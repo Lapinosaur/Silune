@@ -39,7 +39,10 @@ impl App {
         }
         let mut ranked = Vec::new();
         for (index, tab) in self.tabs.iter().enumerate() {
-            if index == self.active || tab.url == navigation::HOME {
+            if index == self.active
+                || tab.url == navigation::HOME
+                || navigation::google_verification_home(&tab.url).is_some()
+            {
                 continue;
             }
             let address = tab
@@ -74,7 +77,7 @@ impl App {
         }
         if self.workspace.floating && self.workspace.on(workspace_settings::Item::FindOpen) {
             let query = text.trim().to_lowercase();
-            if commands()
+            if commands(self.workspace.shelves.profile_count)
                 .iter()
                 .any(|(label, _)| label.eq_ignore_ascii_case(&query))
             {
@@ -115,6 +118,13 @@ impl App {
                 self.complete_typed_address(&text)?;
             }
             return Ok(());
+        }
+        if self.switcher.is_none() {
+            let offers = self.command_offers(&text);
+            if !offers.is_empty() {
+                self.offer_address_commands(&text, offers);
+                return Ok(());
+            }
         }
         if text.is_empty() && self.recent_places_allowed() {
             self.show_recent_places()?;
@@ -197,12 +207,14 @@ pub unsafe fn field_text(edit: HWND) -> String {
     String::from_utf16_lossy(&buffer[..n.max(0) as usize])
 }
 
-enum Destination {
+pub(crate) enum Destination {
     Browser(Action),
+    NewSpace,
+    Profile(spaces::ProfileChoice),
     Settings(Page),
     Setting(setting_controls::Setting),
 }
-fn commands() -> Vec<(&'static str, Destination)> {
+fn commands(profile_count: usize) -> Vec<(&'static str, Destination)> {
     use setting_controls::Setting;
     use Destination::Browser;
     let mut commands = vec![
@@ -212,8 +224,16 @@ fn commands() -> Vec<(&'static str, Destination)> {
             Destination::Setting(Setting::AppUpdate(package_updates::Control::Check)),
         ),
         ("New tab", Browser(Action::New(navigation::HOME.into()))),
+        ("Open file", Browser(Action::OpenLocalFile)),
         ("New window", Browser(Action::NewWindow)),
+        ("New space", Destination::NewSpace),
+        ("Toggle sidebar", Browser(Action::Fold)),
+        ("Saved sign-ins", Destination::Setting(Setting::Vault)),
         ("Edit site style", Browser(Action::EditSiteStyle)),
+        (
+            "Site protection",
+            Destination::Setting(Setting::SiteBlocking),
+        ),
         ("Quit Silune", Browser(Action::Quit)),
         (
             "New private window",
@@ -221,14 +241,22 @@ fn commands() -> Vec<(&'static str, Destination)> {
         ),
         ("Reopen closed tab", Browser(Action::ReopenTab)),
         ("Switch tabs", Browser(Action::SwitchTabs)),
+        ("Manage profiles", Destination::Setting(Setting::Profile)),
         ("Downloads", Destination::Setting(Setting::Downloads)),
         ("History", Browser(Action::New(library::HIST.into()))),
+        ("Archived tabs", Destination::Setting(Setting::ArchivedTabs)),
         (
             "Clear browsing data",
             Destination::Setting(Setting::ClearData),
         ),
         ("Bookmarks", Browser(Action::New(library::BOOK.into()))),
         ("Find on page", Destination::Setting(Setting::Find)),
+        (
+            "Default assistant",
+            Destination::Setting(Setting::DefaultAssistant),
+        ),
+        ("Send feedback", Browser(Action::Feedback)),
+        ("Draft feedback by email", Browser(Action::EmailFeedback)),
         ("Split View", Destination::Setting(Setting::Split)),
         (
             "Website side panel",
@@ -247,11 +275,46 @@ fn commands() -> Vec<(&'static str, Destination)> {
         ("Capture area or element", Browser(Action::CapturePage(0))),
         ("Reader", Browser(Action::Reader)),
         ("Picture in picture", Browser(Action::PictureInPicture)),
+        ("Play in Silune", Browser(Action::PlayInSilune)),
         ("Fullscreen", Browser(Action::Fullscreen)),
         ("Show or close side panel", Browser(Action::Panel)),
         ("Open page in side panel", Browser(Action::PageInPanel)),
         ("Extension actions", Browser(Action::ExtensionActions)),
     ];
+    if profile_count > 1 {
+        commands.extend([
+            (
+                "Next profile",
+                Destination::Profile(spaces::ProfileChoice::Next),
+            ),
+            (
+                "Previous profile",
+                Destination::Profile(spaces::ProfileChoice::Previous),
+            ),
+        ]);
+        commands.extend(
+            [
+                "Profile 1",
+                "Profile 2",
+                "Profile 3",
+                "Profile 4",
+                "Profile 5",
+                "Profile 6",
+                "Profile 7",
+                "Profile 8",
+                "Profile 9",
+            ]
+            .into_iter()
+            .take(profile_count)
+            .enumerate()
+            .map(|(index, label)| {
+                (
+                    label,
+                    Destination::Profile(spaces::ProfileChoice::Number(index)),
+                )
+            }),
+        );
+    }
     commands.extend(
         Page::RAIL
             .iter()
@@ -270,12 +333,97 @@ fn matches_command(label: &str, query: &str) -> bool {
         .filter(|c| !c.is_whitespace())
         .all(|c| letters.any(|l| l == c))
 }
+fn command_aliases(label: &str) -> &'static [&'static str] {
+    match label {
+        "Settings" => &["preferences"],
+        "Archived tabs" => &["recover tab"],
+        "New private window" => &["new private tab", "private tab"],
+        "Saved sign-ins" => &["passwords"],
+        "Toggle sidebar" => &["sidebar"],
+        _ => &[],
+    }
+}
+
 impl App {
+    fn available_commands(&self) -> Vec<(&'static str, Destination)> {
+        let mut catalog = commands(self.workspace.shelves.profile_count);
+        catalog.retain(|(_, target)| {
+            !matches!(target, Destination::NewSpace)
+                || self.workspace.on(workspace_settings::Item::Spaces)
+        });
+        catalog
+    }
+
+    pub(crate) fn command_offers(&self, text: &str) -> Vec<(String, Destination)> {
+        let needle = text.trim().to_ascii_lowercase();
+        if self.preferences.input.disable_commands.get()
+            || !(3..=80).contains(&needle.len())
+            || !needle
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == ' ' || c == '-')
+        {
+            return vec![];
+        }
+        let mut offers = Vec::new();
+        for (label, target) in self.available_commands() {
+            if matches!(&target, Destination::Setting(setting) if !setting.enabled(self)) {
+                continue;
+            }
+            let title = if matches!(target, Destination::Settings(_)) {
+                format!("{label} Settings")
+            } else {
+                label.to_owned()
+            };
+            let name = title.to_ascii_lowercase();
+            let rank = std::iter::once(name.as_str())
+                .chain(command_aliases(label).iter().copied())
+                .filter_map(|name| {
+                    if name == needle {
+                        Some(0)
+                    } else if name.starts_with(&needle) {
+                        Some(1)
+                    } else if needle
+                        .split_whitespace()
+                        .all(|word| name.split_whitespace().any(|part| part.starts_with(word)))
+                    {
+                        Some(2)
+                    } else if !needle.contains(' ')
+                        && name.split_whitespace().any(|word| {
+                            word.chars().next() == needle.chars().next()
+                                && matches_command(word, &needle)
+                        })
+                    {
+                        Some(3)
+                    } else {
+                        None
+                    }
+                })
+                .min();
+            if let Some(rank) = rank {
+                offers.push((rank, title, target));
+            }
+        }
+        offers.sort_by_key(|offer| offer.0);
+        offers
+            .into_iter()
+            .take(4)
+            .map(|(_, title, target)| (title, target))
+            .collect()
+    }
+
     pub(crate) unsafe fn address_command(&mut self, input: &str) -> Result<bool> {
         let input = input.trim();
-        let mut commands = commands();
+        if self.preferences.input.disable_commands.get() && !input.starts_with('>') {
+            return Ok(false);
+        }
+        let mut commands = self.available_commands();
         let destination = if let Some(query) = input.strip_prefix('>') {
-            commands.retain(|(label, _)| matches_command(label, query));
+            commands.retain(|(label, _)| {
+                matches_command(label, query)
+                    || command_aliases(label)
+                        .iter()
+                        .any(|alias| alias.eq_ignore_ascii_case(query.trim()))
+            });
             commands.sort_by_key(|(label, _)| {
                 !label
                     .to_ascii_lowercase()
@@ -311,15 +459,29 @@ impl App {
         } else {
             commands
                 .into_iter()
-                .find(|(label, _)| label.eq_ignore_ascii_case(input))
+                .find(|(label, _)| {
+                    label.eq_ignore_ascii_case(input)
+                        || command_aliases(label)
+                            .iter()
+                            .any(|alias| alias.eq_ignore_ascii_case(input))
+                })
                 .map(|c| c.1)
         };
         let Some(destination) = destination else {
             return Ok(false);
         };
+        self.run_address_destination(destination)?;
+        Ok(true)
+    }
+
+    pub(crate) unsafe fn run_address_destination(
+        &mut self,
+        destination: Destination,
+    ) -> Result<()> {
         self.action(Action::HideEdit)?;
         self.completed_address = None;
         match destination {
+            Destination::NewSpace => self.ask_name(spaces::NameTarget::Space, "New space")?,
             Destination::Settings(page) => {
                 self.open_settings_page(page)?;
             }
@@ -332,8 +494,9 @@ impl App {
                 }
             }
             Destination::Browser(action) => self.action(action)?,
+            Destination::Profile(choice) => self.choose_profile(choice)?,
         }
-        Ok(true)
+        Ok(())
     }
 }
 #[cfg(test)]
@@ -341,7 +504,7 @@ mod command_tests {
     use super::*;
     #[test]
     fn command_names_and_abbreviations_share_one_catalog() {
-        let list = commands();
+        let list = commands(1);
         assert!(list
             .iter()
             .any(|(label, _)| *label == "Downloads" && matches_command(label, "dwn")));
@@ -349,5 +512,8 @@ mod command_tests {
             assert!(list.iter().any(|entry| entry.0 == page.title()));
         }
         assert!(!matches_command("New tab", "tablet"));
+        assert!(!list.iter().any(|(name, _)| *name == "Next profile"));
+        assert!(commands(2).iter().any(|(name, _)| *name == "Profile 2"));
+        assert!(!commands(2).iter().any(|(name, _)| *name == "Profile 3"));
     }
 }

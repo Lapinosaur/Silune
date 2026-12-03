@@ -1,10 +1,9 @@
 use crate::browser::{take_string, wide};
+use crate::site_protection::{Kind, Rules};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
     rc::Rc,
 };
-pub type Exceptions = Rc<RefCell<BTreeSet<(i64, String)>>>;
 use webview2_com::{
     DOMContentLoadedEventHandler, Microsoft::Web::WebView2::Win32::*,
     NavigationStartingEventHandler, WebResourceRequestedEventHandler,
@@ -25,9 +24,6 @@ pub fn host(url: &str) -> Option<String> {
     let name = name.trim_end_matches('.').to_ascii_lowercase();
     (!name.is_empty()).then_some(name)
 }
-fn excludes(rules: &Exceptions, profile: i64, url: &str) -> bool {
-    host(url).is_some_and(|h| rules.borrow().contains(&(profile, h)))
-}
 fn within(host: &str, domain: &str) -> bool {
     host == domain
         || host
@@ -43,14 +39,33 @@ const YOUTUBE_AD_PATHS: &[&str] = &[
     "/pcs/activeview",
 ];
 
-fn blocked(url: &str, page: &str) -> bool {
+pub(crate) fn blocked(url: &str, page: &str) -> bool {
+    blocked_resource(url, page, false)
+}
+fn blocked_resource(url: &str, page: &str, frame: bool) -> bool {
     let (Some(target), Some(site)) = (host(url), host(page)) else {
         return false;
     };
+    // This redirect was observed on this streaming origin. Keep the exception site-specific.
+    if within(&site, "kaa.lt") && within(&target, "splendid-garage.com") {
+        return true;
+    }
     let rest = url.split_once("://").map_or("", |(_, rest)| rest);
     let path = rest
         .find(['/', '?', '#'])
         .map_or("/", |offset| &rest[offset..]);
+    let resource = path.split(['?', '#']).next().unwrap_or_default();
+    if frame
+        && within(&site, "kaa.lt")
+        && ((within(&target, "kaa.lt") && matches!(resource, "/cat" | "/dog"))
+            || (within(&target, "animeapp.org") && resource.starts_with("/iframe/")))
+    {
+        return true;
+    }
+    // The streaming site's first-party loader fetches a pop-under script from a rotating CDN.
+    if within(&site, "kaa.lt") && within(&target, "kaa.lt") && resource == "/csc/nxtraw.js" {
+        return true;
+    }
     let youtube_page = within(&site, "youtube.com") || within(&site, "youtube-nocookie.com");
     if youtube_page {
         if target == "static.doubleclick.net" && path.starts_with("/instream/ad_status.js") {
@@ -72,70 +87,88 @@ fn blocked(url: &str, page: &str) -> bool {
     {
         return true;
     }
-    include_str!("shield-domains.txt")
-        .lines()
-        .any(|domain| within(&target, domain) && !within(&site, domain))
+    // Look up only the labels of this hostname; the list is sorted once in the source file.
+    static DOMAINS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    let list = DOMAINS.get_or_init(|| include_str!("shield-domains.txt").lines().collect());
+    let mut suffix = target.as_str();
+    loop {
+        if list.binary_search(&suffix).is_ok() && !within(&site, suffix) {
+            return true;
+        }
+        let Some((_, rest)) = suffix.split_once('.') else {
+            break;
+        };
+        suffix = rest;
+    }
+    let file = resource.rsplit('/').next().unwrap_or_default();
+    let Some(script) = file.strip_suffix(".js") else {
+        return false;
+    };
+    let stem = script.strip_suffix(".min").unwrap_or(script);
+    ["popunder", "clickunder", "popads", "popcash"]
+        .iter()
+        .any(|name| {
+            stem.strip_prefix(name)
+                .is_some_and(|version| version.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
-pub unsafe fn apply_cosmetic(web: &ICoreWebView2, enabled: bool) -> Result<()> {
-    let script = wide(&format!(
-        "{}({enabled})",
-        include_str!("../target/web/shield-cosmetic.js")
+unsafe fn navigating_site(top: &RefCell<String>, web: &ICoreWebView2) -> Result<String> {
+    let pending = top.borrow();
+    if host(&pending).is_some() {
+        return Ok(pending.clone());
+    }
+    take_string(|p| web.Source(p))
+}
+
+fn cosmetic_script(enabled: bool) -> &'static [u16] {
+    static SCRIPTS: std::sync::OnceLock<[Vec<u16>; 2]> = std::sync::OnceLock::new();
+    &SCRIPTS.get_or_init(|| {
+        let css = serde_json::to_string(include_str!("shield-kaa.css")).expect("CSS string");
+        let script = include_str!("../target/web/shield-cosmetic.js")
             .trim_end()
             .trim_end_matches(';')
-    ));
-    web.ExecuteScript(PCWSTR(script.as_ptr()), None)
+            .replace("SILUNE_KAA_CSS", &css);
+        [false, true].map(|on| wide(&format!("{script}({on})")))
+    })[usize::from(enabled)]
 }
 
 pub unsafe fn attach(
     web: &ICoreWebView2,
     env: &ICoreWebView2Environment,
     enabled: Rc<Cell<bool>>,
-    exceptions: Exceptions,
+    exceptions: Rules,
     profile: i64,
-) -> Result<()> {
-    // Chromium includes an explicit port in filter matching. Keep those variants
-    // alongside default-port URLs; the callback checks the actual host and path.
-    let scoped_filters = web.cast::<ICoreWebView2_22>().ok();
-    let filter = |domain: &str, suffix: &str| -> Result<()> {
-        for pattern in [
-            format!("*://{domain}*{suffix}"),
-            format!("*://*.{domain}*{suffix}"),
-        ] {
-            let pattern = wide(&pattern);
-            if let Some(scope) = &scoped_filters {
-                scope.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                    PCWSTR(pattern.as_ptr()),
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
-                )?;
-            } else {
-                web.AddWebResourceRequestedFilter(
-                    PCWSTR(pattern.as_ptr()),
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                )?;
-            }
+    tab: u64,
+) -> Result<crate::sidebar_playback::FrameReady> {
+    // Two filters cover all HTTP ports and every frame and worker, independent of list size.
+    let scoped = web.cast::<ICoreWebView2_22>().ok();
+    for pattern in [w!("http://*"), w!("https://*")] {
+        if let Some(scope) = &scoped {
+            scope.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                pattern,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )?;
+        } else {
+            web.AddWebResourceRequestedFilter(pattern, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
         }
-        Ok(())
-    };
-    for domain in include_str!("shield-domains.txt").lines() {
-        filter(domain, "/*")?;
     }
-    for path in YOUTUBE_AD_PATHS.iter().copied().chain(["/api/stats/qoe"]) {
-        filter("youtube.com", &format!("{path}*"))?;
-    }
-    filter("google.com", "/pagead/*")?;
-    filter("imasdk.googleapis.com", "/*")?;
     let env = env.clone();
     let mut token = 0;
+    let top_document = Rc::new(RefCell::new(String::new()));
     let preference = enabled.clone();
     let rules = exceptions.clone();
+    let top = top_document.clone();
+    let cosmetic_enabled = Rc::new(move || {
+        preference.get() && !rules.is_allowed(Kind::Ads, profile, tab, &top.borrow())
+    });
+    let on_document = cosmetic_enabled.clone();
     web.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
         &DOMContentLoadedEventHandler::create(Box::new(move |web, _| {
             if let Some(web) = web {
-                if preference.get() && !excludes(&rules, profile, &take_string(|p| web.Source(p))?)
-                {
-                    apply_cosmetic(&web, true)?;
+                if on_document() {
+                    web.ExecuteScript(PCWSTR(cosmetic_script(true).as_ptr()), None)?;
                 }
             }
             Ok(())
@@ -144,12 +177,14 @@ pub unsafe fn attach(
     )?;
     // WebView2 gives frames and top-level navigations the same Document context.
     // Record the address requested by the top-level view, including redirects.
-    let top_document = Rc::new(RefCell::new(String::new()));
     let navigating = top_document.clone();
+    let visit = exceptions.clone();
     web.add_NavigationStarting(
         &NavigationStartingEventHandler::create(Box::new(move |_, args| {
             if let Some(args) = args {
-                *navigating.borrow_mut() = take_string(|p| args.Uri(p))?;
+                let destination = take_string(|p| args.Uri(p))?;
+                visit.enter(profile, tab, &destination);
+                *navigating.borrow_mut() = destination;
             }
             Ok(())
         })),
@@ -168,8 +203,13 @@ pub unsafe fn attach(
                 let top_navigation = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
                     && (top_document.borrow().as_str() == uri || top_document.borrow().is_empty());
                 if !top_navigation && {
-                    let site = take_string(|p| web.Source(p))?;
-                    !excludes(&exceptions, profile, &site) && blocked(&uri, &site)
+                    let site = navigating_site(&top_document, &web)?;
+                    !exceptions.is_allowed(Kind::Ads, profile, tab, &site)
+                        && blocked_resource(
+                            &uri,
+                            &site,
+                            context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                        )
                 } {
                     let response = env.CreateWebResourceResponse(
                         None,
@@ -183,65 +223,33 @@ pub unsafe fn attach(
             Ok(())
         })),
         &mut token,
-    )
+    )?;
+    Ok(Rc::new(move |frame| {
+        if cosmetic_enabled() {
+            frame.ExecuteScript(PCWSTR(cosmetic_script(true).as_ptr()), None)?;
+        }
+        Ok(())
+    }))
 }
 impl crate::App {
-    pub(crate) fn load_site_blocking(&self) -> Result<bool> {
-        let mut query = self
-            .library
-            .prepare("SELECT profile,host FROM blocking_exceptions")
-            .map_err(crate::spaces::database_error)?;
-        let rows = query
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(crate::spaces::database_error)?;
-        let next = rows
-            .collect::<rusqlite::Result<BTreeSet<_>>>()
-            .map_err(crate::spaces::database_error)?;
-        let mut rules = self.shield_exceptions.borrow_mut();
-        if *rules == next {
-            return Ok(false);
-        }
-        *rules = next;
-        Ok(true)
-    }
     pub(crate) fn current_site_rule(&self) -> Option<(i64, String)> {
         let tab = self.current()?;
         Some((tab.profile, host(&tab.url)?))
     }
-    pub(crate) unsafe fn toggle_site_blocking(&self) -> Result<()> {
-        let Some((profile, host)) = self.current_site_rule() else {
-            return Ok(());
-        };
-        let tx = self
-            .library
-            .unchecked_transaction()
-            .map_err(crate::spaces::database_error)?;
-        let params = rusqlite::params![profile, host];
-        if tx
-            .execute(
-                "DELETE FROM blocking_exceptions WHERE profile=? AND host=?",
-                params,
-            )
-            .map_err(crate::spaces::database_error)?
-            == 0
-        {
-            tx.execute(
-                "INSERT INTO blocking_exceptions(profile,host) VALUES(?,?)",
-                params,
-            )
-            .map_err(crate::spaces::database_error)?;
-        }
-        tx.commit().map_err(crate::spaces::database_error)?;
-        self.load_site_blocking()?;
-        self.refresh_site_blocking()
-    }
     pub(crate) unsafe fn refresh_site_blocking(&self) -> Result<()> {
         for tab in self.pages() {
             if let Some(web) = &tab.web {
-                apply_cosmetic(
-                    web,
-                    self.shield.get() && !excludes(&self.shield_exceptions, tab.profile, &tab.url),
-                )?;
+                let enabled = self.shield.get()
+                    && !self.site_protection.is_allowed(
+                        crate::site_protection::Kind::Ads,
+                        tab.profile,
+                        tab.id,
+                        &tab.url,
+                    );
+                let script = cosmetic_script(enabled);
+                let source = PCWSTR(script.as_ptr());
+                web.ExecuteScript(source, None)?;
+                tab.player_documents.execute_in_frames(source);
             }
         }
         Ok(())
@@ -251,6 +259,27 @@ impl crate::App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kaa_banner_frames_leave_the_player_comments_and_navigations_available() {
+        let page = "https://kaa.lt/watch/example";
+        for url in [
+            "https://kaa.lt/dog?ad=fixture",
+            "https://kaa.lt/cat",
+            "https://animeapp.org/iframe/example",
+        ] {
+            assert!(blocked_resource(url, page, true));
+            assert!(!blocked_resource(url, page, false));
+            assert!(!blocked_resource(url, "https://other.test/", true));
+        }
+        for url in [
+            "https://krussdomi.com/cat-player/player",
+            "https://disqus.kaa.lt/comments",
+            "https://kaa.lt/catalog",
+            "https://animeapp.org/show",
+        ] {
+            assert!(!blocked_resource(url, page, true));
+        }
+    }
     #[test]
     fn video_reporting_and_sdk_rules_keep_normal_media_available() {
         for path in YOUTUBE_AD_PATHS {
@@ -299,6 +328,69 @@ mod tests {
             "https://static.doubleclick.net/instream/ad_status.js",
             "https://other.test"
         ));
+    }
+    #[test]
+    fn every_bundled_hostname_blocks_its_subdomains_without_blocking_lookalikes() {
+        let all: Vec<_> = include_str!("shield-domains.txt").lines().collect();
+        assert!(all.len() > 6000 && all.windows(2).all(|w| w[0] < w[1]));
+        for domain in all {
+            assert!(
+                blocked(
+                    &format!("https://{domain}/script.js"),
+                    "https://ordinary.example"
+                ),
+                "{domain}"
+            );
+            assert!(
+                blocked(
+                    &format!("https://a.{domain}/image.gif"),
+                    "https://ordinary.example"
+                ),
+                "{domain}"
+            );
+        }
+        assert!(blocked(
+            "https://cdn.example/popunder.min.js?version=1",
+            "https://ordinary.example"
+        ));
+        assert!(!blocked(
+            "https://ordinary.example/publication/popunder.html",
+            "https://ordinary.example"
+        ));
+    }
+    #[test]
+    fn site_loader_and_versioned_popunder_leave_scripts_and_video_available() {
+        assert!(blocked(
+            "https://kaa.lt/csc/nxtraw.js?v=1",
+            "https://kaa.lt/"
+        ));
+        assert!(blocked(
+            "https://cdn.test/popunder1000.js",
+            "https://site.test"
+        ));
+        assert!(blocked(
+            "https://news.test/assets/clickunder.min.js?v=4",
+            "https://news.test"
+        ));
+        assert!(blocked(
+            "https://cdn.test/popunder1000.min.js",
+            "https://site.test"
+        ));
+        assert!(!blocked(
+            "https://news.test/assets/popunder-help.js",
+            "https://news.test"
+        ));
+        assert!(blocked("https://splendid-garage.com/", "https://kaa.lt/"));
+        assert!(!blocked(
+            "https://splendid-garage.com/",
+            "https://ordinary.example"
+        ));
+        assert!(!blocked(
+            "https://ordinary.example/csc/nxtraw.js",
+            "https://ordinary.example"
+        ));
+        assert!(!blocked("https://kaa.lt/_nuxt/app.js", "https://kaa.lt/"));
+        assert!(!blocked("https://cdn.test/movie.m3u8", "https://kaa.lt/"));
     }
     #[test]
     fn third_party_domains() {

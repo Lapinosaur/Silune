@@ -1,0 +1,22 @@
+<nav aria-label="History views"><button id="history-visits" type="button" aria-pressed="true">Visited pages</button> <button id="history-archive" type="button" aria-pressed="false">Archived tabs</button></nav>
+<section id="history-archive-view" hidden>
+  <h2>Archived tabs</h2><p>Tabs closed automatically stay here for 30 days.</p>
+  <div class="collection-list" id="history-archive-list"></div>
+  <button type="button" id="history-clear-archive" data-icon="trash" data-intent="danger" hidden>Clear archive</button>
+</section>
+<section id="history-visits-view"><div class="history-toolbar">
+  <label><input id="history-all" class="choice-mark" type="checkbox"><span id="history-select-label">Select all</span></label>
+  <span id="history-selection" role="status"></span>
+  <button id="history-clear" data-icon="close" data-tip="Clear selection" aria-label="Clear selection" type="button" hidden></button>
+  <button id="history-remove" data-icon="trash" data-intent="danger" type="button" hidden>Delete selected</button>
+</div>
+<main class="collection-list" id="history-list" aria-label="Visited pages"></main>
+<p id="history-empty" hidden></p>
+<button id="history-more" data-icon="more" type="button" hidden>Show more</button>
+</section>
+<p id="history-notice" role="status"></p>
+<dialog id="history-confirm" aria-labelledby="history-question" aria-describedby="history-scope">
+  <h2 id="history-question"></h2><p id="history-scope"></p>
+  <footer><button id="history-cancel" data-icon="close" type="button" autofocus>Cancel</button>
+          <button id="history-accept" data-icon="trash" data-intent="danger" type="button">Delete</button></footer>
+</dialog>

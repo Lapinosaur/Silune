@@ -1,0 +1,27 @@
+/* These containers are specific to KAA. Episode tiles and the player share
+   their grid columns, so collapse a column only if the ad is its only child. */
+#premium-swipey-bar,
+.v-navigation-drawer .romantic-highlight[href^="https://s.smartfloralab.com/"],
+.text-center.rs:has(> .hide-button),
+.col-12:has(> .text-center.rs:only-child > .hide-button),
+#page-ad-shield,
+.player-container > :is(#ad-player-cover, #ad-video-shield) {
+    display: none !important;
+}
+
+/* Vuetify reserves the fixed promo bar's height in three inline styles.
+   Keep the visible toolbar's height at each of the site's two densities. */
+#app:has(#premium-swipey-bar):has(#main-app-bar[style*="height: 64px;"]) {
+    --silune-kaa-toolbar-height: 64px;
+}
+#app:has(#premium-swipey-bar):has(#main-app-bar[style*="height: 56px;"]) {
+    --silune-kaa-toolbar-height: 56px;
+}
+#app:has(#premium-swipey-bar):has(#main-app-bar:is([style*="height: 64px;"], [style*="height: 56px;"])) {
+    & #main-app-bar { margin-top: 0 !important; }
+    & main.v-main { padding-top: var(--silune-kaa-toolbar-height) !important; }
+    & .v-navigation-drawer--clipped.v-navigation-drawer--fixed:not(.v-navigation-drawer--is-mobile) {
+        top: var(--silune-kaa-toolbar-height) !important;
+        max-height: calc(100% - var(--silune-kaa-toolbar-height)) !important;
+    }
+}

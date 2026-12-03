@@ -23,22 +23,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         return LRESULT(0);
     }
-    if matches!(msg, WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_ERASEBKGND) {
-        let dark = GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0;
-        let dc = HDC(wp.0 as _);
-        let bg = COLORREF(if dark { 0x282828 } else { 0xfafafa });
-        SetTextColor(dc, COLORREF(if dark { 0xeeeeee } else { 0x181818 }));
-        SetDCBrushColor(dc, bg);
-        SetBkColor(dc, bg);
-        let brush = GetStockObject(DC_BRUSH);
-        if msg == WM_ERASEBKGND {
-            let mut r = RECT::default();
-            let _ = GetClientRect(hwnd, &mut r);
-            FillRect(dc, &r, HBRUSH(brush.0));
-            return LRESULT(1);
-        }
-        return LRESULT(brush.0 as isize);
-    }
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 pub(super) unsafe fn owns_control(hwnd: HWND) -> bool {
@@ -95,6 +79,7 @@ impl Editor {
             Some(instance),
             None,
         )?;
+        native_bubbles::attach(hwnd, native_bubbles::Role::Panel);
         let mut editor = Self {
             hwnd,
             id: tile.map(|t| t.id),
@@ -131,6 +116,7 @@ impl Editor {
                 Some(instance),
                 None,
             )?;
+            native_buttons::attach(control, false);
             editor.fields.push(control);
         }
         let _ = ShowWindow(

@@ -35,6 +35,25 @@ pub(crate) fn repository() -> Option<&'static str> {
     option_env!("SILUNE_UPDATE_REPOSITORY").filter(|r| valid_repo(r))
 }
 
+pub(crate) fn install_path() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    Install::for_exe(&exe, APP).ok()?;
+    let path = exe.to_str()?;
+    Some(match path.strip_prefix(r"\\?\UNC\") {
+        Some(network) => format!(r"\\{network}"),
+        None => path.trim_start_matches(r"\\?\").to_owned(),
+    })
+}
+
+pub(crate) fn newer_release(tag: &str) -> bool {
+    newer_than(tag, env!("CARGO_PKG_VERSION"))
+}
+pub(crate) fn newer_than(tag: &str, installed: &str) -> bool {
+    version(tag)
+        .zip(version(installed))
+        .is_some_and(|(next, current)| next > current)
+}
+
 fn version(tag: &str) -> Option<[u32; 3]> {
     let mut parts = tag.strip_prefix('v').unwrap_or(tag).split('.');
     let mut result = [0; 3];
@@ -60,12 +79,26 @@ struct Metadata {
     tag_name: String,
     draft: bool,
     prerelease: bool,
+    body: Option<String>,
     assets: Vec<Asset>,
 }
 #[derive(Clone)]
 pub(crate) struct Release {
     pub tag: String,
+    pub notes: String,
     base: String,
+}
+impl Release {
+    pub(crate) fn cached(repo: &str, tag: String, notes: String) -> Option<Self> {
+        if !valid_repo(repo) || !newer_release(&tag) {
+            return None;
+        }
+        Some(Self {
+            base: format!("https://github.com/{repo}/releases/download/{tag}"),
+            tag,
+            notes,
+        })
+    }
 }
 fn parse(repo: &str, current: &str, bytes: &[u8]) -> io::Result<Option<Release>> {
     if !valid_repo(repo) {
@@ -94,10 +127,36 @@ fn parse(repo: &str, current: &str, bytes: &[u8]) -> io::Result<Option<Release>>
     }
     Ok(Some(Release {
         tag: m.tag_name,
+        notes: m
+            .body
+            .unwrap_or_default()
+            .chars()
+            .take(8192)
+            .collect::<String>()
+            .trim()
+            .to_owned(),
         base,
     }))
 }
 fn fetch(url: &str, limit: usize) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    let fixture_url = std::env::var("SILUNE_TEST_RELEASE_URL")
+        .ok()
+        .and_then(|base| {
+            if !base.starts_with("https://127.0.0.1:") {
+                return None;
+            }
+            match url {
+                "https://api.github.com/repos/test/repo/releases/latest" => {
+                    Some(format!("{base}/latest"))
+                }
+                _ => url
+                    .strip_prefix("https://github.com/test/repo/releases/download/v9.0.0/")
+                    .map(|asset| format!("{base}/valid/{asset}")),
+            }
+        });
+    #[cfg(test)]
+    let url = fixture_url.as_deref().unwrap_or(url);
     let mut dir = [0u16; 32768];
     let count = unsafe { GetSystemDirectoryW(Some(&mut dir)) } as usize;
     if count == 0 || count >= dir.len() {
@@ -275,6 +334,20 @@ impl Install {
     fn helper(&self) -> PathBuf {
         self.cache.join(HELPER)
     }
+    fn staged(&self, expected: &str) -> io::Result<PathBuf> {
+        if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(error("Invalid staged checksum."));
+        }
+        Ok(self.cache.join(format!("pending-{expected}.exe")))
+    }
+    fn candidate(&self, expected: &str) -> io::Result<PathBuf> {
+        let path = self.staged(expected)?;
+        Ok(if path.exists() {
+            path
+        } else {
+            self.cache.join("pending.exe")
+        })
+    }
     fn restore(&self) -> io::Result<()> {
         self.replace_data(&self.target(), &fs::read(self.backup())?)?;
         fs::remove_file(self.journal())
@@ -293,14 +366,17 @@ pub(crate) fn prepare(release: &Release) -> io::Result<String> {
     if install.journal().exists() {
         return Err(error("Previous update recovery is still pending."));
     }
-    install.replace_data(&install.cache.join("pending.exe"), &data)?;
+    install.replace_data(&install.staged(&expected)?, &data)?;
     Ok(expected)
 }
 fn spawn_helper(install: &Install, mode: &str, expected: &str) -> io::Result<()> {
     let _guard = install.guard()?;
     if mode == "--install-update" {
-        if hash(&fs::read(install.cache.join("pending.exe"))?) != expected {
-            return Err(error("The staged update has changed. Download it again."));
+        if hash(&fs::read(install.candidate(expected)?)?) != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The staged update has changed. Download it again.",
+            ));
         }
         install.replace_data(&install.helper(), &fs::read(install.target())?)?;
     }
@@ -355,7 +431,8 @@ fn run_helper(install: &Install, mode: &str, expected: &str) -> io::Result<()> {
     outcome
 }
 fn apply(install: &Install, expected: &str) -> io::Result<()> {
-    let data = fs::read(install.cache.join("pending.exe"))?;
+    let staged = install.candidate(expected)?;
+    let data = fs::read(&staged)?;
     if data.len() > LIMIT || hash(&data) != expected {
         return Err(error("Staged executable failed SHA-256 verification."));
     }
@@ -392,7 +469,7 @@ fn apply(install: &Install, expected: &str) -> io::Result<()> {
         ));
     }
     let _ = fs::remove_file(ack);
-    let _ = fs::remove_file(install.cache.join("pending.exe"));
+    let _ = fs::remove_file(staged);
     Ok(())
 }
 pub(crate) fn startup() -> io::Result<bool> {
@@ -521,11 +598,12 @@ mod tests {
         let fixture = |name: &str| Release {
             tag: String::from("v9.0.0"),
             base: format!("{base}/{name}"),
+            notes: String::new(),
         };
         let exe = std::env::current_exe().unwrap();
         let install = Install::for_exe(&exe, APP).unwrap();
         let original = fs::read(&exe).unwrap();
-        let pending = install.cache.join("pending.exe");
+        let pending = install.staged(&hash(b"local release candidate")).unwrap();
         assert!(prepare(&fixture("corrupt")).is_err());
         assert!(!pending.exists());
         let expected = prepare(&fixture("valid")).unwrap();
@@ -536,6 +614,7 @@ mod tests {
         assert_eq!(fs::read(&pending).unwrap(), staged);
         assert_eq!(fs::read(exe).unwrap(), original);
         assert!(!install.journal().exists());
+        crate::package_updates::verify_automatic_download();
     }
     #[test]
     fn interrupted_update_restores_the_previous_bytes_atomically() {

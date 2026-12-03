@@ -220,6 +220,12 @@ impl App {
                     if active && tint.is_some() { 0.18 } else { 0.7 },
                 );
             }
+            components::Palette::new(self.preferences.dark).surface(
+                &self.graphics,
+                r,
+                8.,
+                self.control_state(12000 + index as i32),
+            );
             self.graphics.monogram(
                 ICONS[s.icon].2,
                 r,

@@ -30,6 +30,9 @@ def run(exe):
         scale=user.GetDpiForWindow(hwnd)/96
         user.PostMessageW(hwnd,0x205,0,round(72*scale)|(round(y*scale)<<16))
         wait(lambda:windows(pid,"#32768"),"native tab menu")
+    def open_close(pid):
+        from verify_menu_tree import submenu
+        submenu(pid, wait(lambda: next(iter(windows(pid,"#32768")),None), "tab menu"), "Close tabs")
     def pick(pid,hwnd,label):
         def find():
             for popup in windows(pid,"#32768"):
@@ -78,11 +81,11 @@ def run(exe):
                 h1=wait(lambda:next(iter(windows(one.pid,"AerisPrototypeWindow")),None),"original window")
                 wait(lambda:hits["/a"] and hits["/b"],"initial split")
                 assert db.execute("SELECT count(*) FROM recently_closed_windows").fetchone()[0]==0
-                menu(one.pid,h1,165);pick(one.pid,h1,"Close tab group")
+                menu(one.pid,h1,165);open_close(one.pid);pick(one.pid,h1,"Close tab group")
                 wait(lambda:hits["/keep"],"group closed")
                 menu(one.pid,h1,102);pick(one.pid,h1,"Recently closed");pick(one.pid,h1,"Closed group · Research")
                 wait(lambda:hits["/a"]>=2 and hits["/b"]>=2,"both reopened group partners")
-                menu(one.pid,h1,102);pick(one.pid,h1,"Close other unpinned tabs")
+                menu(one.pid,h1,102);open_close(one.pid);pick(one.pid,h1,"Close other unpinned tabs")
                 time.sleep(.25)
                 menu(one.pid,h1,102);pick(one.pid,h1,"Recently closed");pick(one.pid,h1,"2 closed tabs")
                 time.sleep(.4)

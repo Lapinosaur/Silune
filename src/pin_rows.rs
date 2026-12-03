@@ -1,13 +1,132 @@
 use crate::*;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{BTreeMap, HashSet};
 
+// Windows uses its public-suffix data for IUri's domain. An IP address,
+// single label, or a suffix such as github.io is only related to itself.
+pub(super) fn pin_site(url: &str) -> Option<String> {
+    let host = shield::host(url)?;
+    if !host.contains('.') || host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    fn domain(host: &str) -> Option<String> {
+        unsafe {
+            let uri = CreateUri(
+                PCWSTR(wide(&format!("https://{host}/")).as_ptr()),
+                Uri_CREATE_CANONICALIZE,
+                None,
+            )
+            .ok()?;
+            let domain = uri.GetDomain().ok()?.to_string();
+            (!domain.is_empty()).then_some(domain)
+        }
+    }
+    let site = domain(&host)?;
+    if site == host && domain(&format!("pin.{host}"))? != site {
+        return None;
+    }
+    Some(site)
+}
+
+#[derive(PartialEq)]
+struct Placement {
+    listed: bool,
+    folder: Option<String>,
+}
+
+pub(crate) struct PinMove {
+    space: i64,
+    prior: Vec<(i64, Placement)>,
+    created_folder: Option<String>,
+    after: Placement,
+    order: Option<(Vec<u64>, Vec<u64>)>,
+}
+
+struct OrderedSession {
+    slot: i64,
+    space: i64,
+    window: serde_json::Value,
+    deck: serde_json::Value,
+}
+
+impl OrderedSession {
+    fn write(&self, tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+        session::write_deck(tx, self.slot, self.space, &self.deck)?;
+        session::write_window(tx, self.slot, self.window.clone(), &self.deck)
+    }
+}
+
+impl Placement {
+    fn read(db: &Connection, space: i64, pin: i64) -> rusqlite::Result<Option<Self>> {
+        db.query_row(
+            "SELECT coalesce(json_extract(e.attributes,'$.listed'),0),json_extract(e.attributes,'$.folder')
+             FROM pins p LEFT JOIN pin_exchange e ON e.pin=p.id WHERE p.space=?1 AND p.id=?2",
+            params![space, pin],
+            |r| Ok(Self { listed: r.get(0)?, folder: r.get(1)? }),
+        ).optional()
+    }
+
+    fn write(&self, db: &Connection, pin: i64) -> rusqlite::Result<()> {
+        db.execute(
+            "INSERT INTO pin_exchange(pin,attributes) VALUES(?1,json_object('listed',json(?2),'folder',?3))
+             ON CONFLICT(pin) DO UPDATE SET attributes=json_set(attributes,'$.listed',json(?2),'$.folder',?3)",
+            params![pin, if self.listed { "true" } else { "false" }, self.folder],
+        )?;
+        Ok(())
+    }
+}
+
+fn insert_folder(db: &Connection, space: i64, data: &str) -> rusqlite::Result<()> {
+    db.execute("INSERT INTO space_exchange(space,extras) VALUES(?1,json_object('folders',json_array(json(?2)))) ON CONFLICT(space) DO UPDATE SET extras=json_insert(json_set(extras,'$.folders',COALESCE(json_extract(extras,'$.folders'),json('[]'))),'$.folders[#]',json(?2))",params![space,data])?;
+    Ok(())
+}
+impl PinMove {
+    fn restore(
+        &self,
+        db: &mut Connection,
+        session: Option<&OrderedSession>,
+    ) -> rusqlite::Result<bool> {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (pin, before) in &self.prior {
+            if Placement::read(&tx, self.space, *pin)?.as_ref() != Some(&self.after) {
+                return Ok(false);
+            }
+            if let Some(folder) = &before.folder {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM space_exchange e,json_each(e.extras,'$.folders') f
+                 WHERE e.space=?1 AND json_extract(f.value,'$.id')=?2)",
+                    params![self.space, folder],
+                    |r| r.get(0),
+                )?;
+                if !exists {
+                    return Ok(false);
+                }
+            }
+            before.write(&tx, *pin)?;
+        }
+        if let Some(original) = &self.created_folder {
+            // Keep a folder that another window renamed, populated or nested folders in.
+            tx.execute("UPDATE space_exchange SET extras=json_remove(extras,'$.folders[' || (
+                SELECT key FROM json_each(extras,'$.folders') WHERE value=?2) || ']')
+                WHERE space=?1 AND EXISTS(SELECT 1 FROM json_each(extras,'$.folders') WHERE value=?2)
+                AND NOT EXISTS(SELECT 1 FROM json_each(extras,'$.folders') WHERE json_extract(value,'$.parent')=?3)
+                AND NOT EXISTS(SELECT 1 FROM pin_exchange e JOIN pins p ON p.id=e.pin
+                    WHERE p.space=?1 AND json_extract(e.attributes,'$.folder')=?3)",
+                params![self.space, original, self.after.folder])?;
+        }
+        if let Some(session) = session {
+            session.write(&tx)?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+}
 #[derive(Default)]
 pub(crate) struct Shelves {
     listed: BTreeMap<i64, Option<String>>,
     folders: Vec<Folder>,
     pub spaces: Vec<space_buttons::Button>,
-    pub several_profiles: bool,
+    pub profile_count: usize,
     pub space_button_scroll: Option<(i64, usize)>,
 }
 struct Folder {
@@ -15,9 +134,18 @@ struct Folder {
     id: String,
     name: String,
     parent: Option<String>,
+    live: bool,
 }
 
 impl Shelves {
+    pub(super) fn folder_destinations(&self, space: i64) -> Vec<(String, String)> {
+        self.folders
+            .iter()
+            .filter(|f| f.space == space && !f.live)
+            .map(|f| (f.id.clone(), f.name.clone()))
+            .collect()
+    }
+
     fn sanitize_folders(&mut self) {
         let mut parents = BTreeMap::new();
         self.folders.retain(|f| {
@@ -50,16 +178,15 @@ impl Shelves {
     }
     pub fn load(&mut self, db: &Connection) -> rusqlite::Result<()> {
         db.execute_batch(spaces_exchange::SCHEMA)?;
-        self.listed = db.prepare("SELECT pin,json_extract(attributes,'$.folder') FROM pin_exchange WHERE json_extract(attributes,'$.listed')=1")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-        self.folders = db.prepare("SELECT e.space,json_extract(j.value,'$.id'),json_extract(j.value,'$.name'),json_extract(j.value,'$.parent') FROM space_exchange e,json_each(e.extras,'$.folders') j WHERE json_type(j.value,'$.id')='text' AND json_type(j.value,'$.name')='text' ORDER BY e.space,j.key")?.query_map([],|r|Ok(Folder{space:r.get(0)?,id:r.get(1)?,name:r.get(2)?,parent:r.get(3)?}))?.collect::<rusqlite::Result<_>>()?;
+        self.listed = db.prepare("SELECT pin,CASE WHEN json_extract(attributes,'$.shared')=1 THEN NULL ELSE json_extract(attributes,'$.folder') END FROM pin_exchange WHERE json_extract(attributes,'$.listed')=1")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        self.folders = db.prepare("SELECT e.space,json_extract(j.value,'$.id'),json_extract(j.value,'$.name'),json_extract(j.value,'$.parent'),json_type(j.value,'$.feed') IS 'text' FROM space_exchange e,json_each(e.extras,'$.folders') j WHERE json_type(j.value,'$.id')='text' AND json_type(j.value,'$.name')='text' ORDER BY e.space,j.key")?.query_map([],|r|Ok(Folder{space:r.get(0)?,id:r.get(1)?,name:r.get(2)?,parent:r.get(3)?,live:r.get(4)?}))?.collect::<rusqlite::Result<_>>()?;
         self.sanitize_folders();
-        self.several_profiles = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM profiles LIMIT 1 OFFSET 1)",
-            [],
-            |row| row.get(0),
-        )?;
+        self.profile_count =
+            db.query_row("SELECT count(DISTINCT profile) FROM spaces", [], |row| {
+                row.get(0)
+            })?;
         self.spaces = db
-            .prepare("SELECT s.id,s.profile,s.name,json_extract(e.extras,'$.icon'),s.id=(SELECT min(h.id) FROM spaces h WHERE h.profile=s.profile) FROM ordered_spaces s LEFT JOIN space_exchange e ON e.space=s.id ORDER BY s.profile,s.position,s.id")?
+            .prepare("SELECT s.id,s.profile,s.name,json_extract(e.extras,'$.icon'),s.id=(SELECT min(h.id) FROM spaces h WHERE h.profile=s.profile) FROM ordered_spaces s JOIN ordered_profiles p ON p.id=s.profile LEFT JOIN space_exchange e ON e.space=s.id ORDER BY p.position,p.id,s.position,s.id")?
             .query_map([], space_buttons::Button::read)?
             .collect::<rusqlite::Result<_>>()?;
         Ok(())
@@ -164,12 +291,10 @@ impl App {
             .ok_or(E_FAIL)?;
         Item::FolderPeek.activate(self)?;
         self.fold_pin_folder(inner);
-        self.workspace.folder_card = Some((inner, y));
-        let cells = self.folder_card_cells();
-        let (_, top) = cells.first().ok_or(E_FAIL)?;
-        let target = self.hit(62., *top + 13.);
-        self.click(62., *top + 13.)?;
-        let preview = target == 18001
+        let pages = self.folder_pages(inner);
+        let chosen = *pages.first().ok_or(E_FAIL)?;
+        self.action(Action::Select(chosen))?;
+        let preview = chosen == 1
             && self.active == 1
             && self.folder_label(inner).1
             && self.folder_indent(inner) == 14.
@@ -241,18 +366,30 @@ impl App {
     }
     pub(crate) unsafe fn apply_pin_links(&self, tab: &Tab) -> Result<()> {
         self.apply_back_swipe(tab)?;
+        self.apply_pin_link_policy(tab)
+    }
+    pub(crate) unsafe fn apply_pin_link_policy(&self, tab: &Tab) -> Result<()> {
         if let Some(web) = &tab.web {
+            let keep = tab.pinned && self.workspace.on(workspace_settings::Item::PinHome);
             let mode = if !tab.pinned {
                 0
             } else if self.workspace.on(workspace_settings::Item::PinNewLinks) {
                 2
-            } else if self.workspace.on(workspace_settings::Item::PinHome) {
+            } else if keep {
                 1
             } else {
                 0
             };
-            let script =
-                include_str!("../target/web/pin-links.js").replace("PIN_MODE", &mode.to_string());
+            let source = keep
+                .then(|| browser::take_string(|p| web.Source(p)))
+                .transpose()?;
+            let site = source.as_deref().and_then(pin_site);
+            let script = include_str!("../target/web/pin-links.js")
+                .replace("PIN_MODE", &mode.to_string())
+                .replace("PIN_KEEPS_SITE", if keep { "true" } else { "false" })
+                .replace("PIN_SITE", &serde_json::json!(site).to_string());
+            let document_site = site.or_else(|| source.as_deref().and_then(shield::host));
+            pin_navigation::configure(tab, web, self.hwnd, keep, document_site)?;
             web.ExecuteScript(PCWSTR(wide(&script).as_ptr()), None)?;
         }
         Ok(())
@@ -263,12 +400,10 @@ impl App {
         }
         Ok(())
     }
-    pub(crate) fn folder_card_cells(&self) -> Vec<(usize, f32)> {
-        let Some((i, anchor)) = self.workspace.folder_card else {
-            return vec![];
-        };
+    pub(crate) fn folder_pages(&self, i: usize) -> Vec<usize> {
         if !self.workspace.on(workspace_settings::Item::FolderPeek)
             || self.settings_open
+            || self.workspace.cycle.visible
             || self.field_open
             || !self.expanded_column()
         {
@@ -277,7 +412,7 @@ impl App {
         let Some(folder) = self.workspace.shelves.folders.get(i) else {
             return vec![];
         };
-        if folder.space != self.spaces.id || !self.folder_label(i).1 {
+        if folder.space != self.spaces.id || folder.live || !self.folder_label(i).1 {
             return vec![];
         }
         let mut indexes: Vec<_> = self
@@ -301,66 +436,17 @@ impl App {
             .filter(|pair| self.current().is_some_and(|t| pair.contains(&t.id)));
         indexes.sort_by_key(|i| {
             let t = &self.tabs[*i];
+            let visible = *i == self.active || showing.is_some_and(|pair| pair.contains(&t.id));
             std::cmp::Reverse((
-                *i == self.active || showing.is_some_and(|pair| pair.contains(&t.id)),
-                self.workspace.recency(t.id),
+                visible,
+                if visible {
+                    None
+                } else {
+                    self.workspace.recency(t.id)
+                },
             ))
         });
-        indexes.truncate(((self.height - 95.) / 26.).clamp(1., 32.) as usize);
-        let top = anchor
-            .min(self.height - 47. - indexes.len() as f32 * 26.)
-            .max(45.);
         indexes
-            .into_iter()
-            .enumerate()
-            .map(|(n, i)| (i, top + n as f32 * 26.))
-            .collect()
-    }
-    pub(crate) unsafe fn draw_folder_card(&self, ink: u32) {
-        let cells = self.folder_card_cells();
-        if let (Some((_, top)), Some((_, end))) = (cells.first(), cells.last()) {
-            self.graphics.panel(
-                rect(
-                    self.column_origin() + 35.,
-                    *top - 2.,
-                    self.column_origin() + self.side_width() - 9.,
-                    *end + 28.,
-                ),
-                6.,
-                if self.preferences.dark {
-                    0x323237
-                } else {
-                    0xf6f6fa
-                },
-                1.,
-            );
-            for (i, y) in cells {
-                if self.hover == 18000 + i as i32 {
-                    self.graphics.panel(
-                        rect(
-                            self.column_origin() + 38.,
-                            y,
-                            self.column_origin() + self.side_width() - 12.,
-                            y + 26.,
-                        ),
-                        5.,
-                        ink,
-                        0.09,
-                    );
-                }
-                self.graphics.text(
-                    &self.tabs[i].title,
-                    rect(
-                        self.column_origin() + 45.,
-                        y,
-                        self.column_origin() + self.side_width() - 17.,
-                        y + 26.,
-                    ),
-                    12.,
-                    ink,
-                );
-            }
-        }
     }
     pub(crate) unsafe fn tab_number(&self, index: usize) -> Option<String> {
         (self.workspace.on(workspace_settings::Item::TabNumbers)
@@ -369,6 +455,13 @@ impl App {
             && (!self.workspace.on(workspace_settings::Item::SpaceNumbers)
                 || GetAsyncKeyState(VK_MENU.0 as i32) < 0))
             .then(|| (index + 1).to_string())
+    }
+    pub(crate) fn same_drag_section(&self, a: &Tab, b: &Tab) -> bool {
+        let shelf = |tab: &Tab| {
+            tab.pin_id
+                .and_then(|id| self.workspace.shelves.listed.get(&id))
+        };
+        a.pinned == b.pinned && a.group == b.group && (!a.pinned || shelf(a) == shelf(b))
     }
     pub(crate) fn listed(&self, t: &Tab) -> bool {
         self.workspace.on(workspace_settings::Item::PinRows)
@@ -411,6 +504,62 @@ impl App {
             .position(|f| f.space == self.spaces.id && &f.id == folder)
             .map_or(0., |at| self.folder_indent(at) + 14.)
     }
+    pub(crate) fn drop_folder_id(&self, i: usize) -> Option<&String> {
+        self.workspace
+            .shelves
+            .folders
+            .get(i)
+            .filter(|f| f.space == self.spaces.id && !f.live)
+            .map(|f| &f.id)
+    }
+    pub(crate) fn pin_folder_target(&self, index: usize) -> Option<&String> {
+        let pin = self.tabs.get(index)?.pin_id?;
+        let folder = self.workspace.shelves.listed.get(&pin)?.as_ref()?;
+        self.workspace
+            .shelves
+            .folders
+            .iter()
+            .find(|f| f.space == self.spaces.id && !f.live && &f.id == folder)
+            .map(|f| &f.id)
+    }
+
+    fn ordered_pin_session(&self, order: &[u64]) -> Option<OrderedSession> {
+        if self.quick_window {
+            return None;
+        }
+        let tabs: BTreeMap<_, _> = self.tabs.iter().map(|t| (t.id, t)).collect();
+        let active = self
+            .current()
+            .and_then(|t| order.iter().position(|id| *id == t.id))
+            .unwrap_or(0);
+        let deck = spaces::snapshot(
+            order.iter().map(|id| tabs[id]),
+            active,
+            self.side_panel.as_ref(),
+            &self.assistant_tabs,
+            self.split,
+            self.split_ratio,
+            &self.spaces.folded,
+        );
+        Some(OrderedSession {
+            slot: self.window_slot,
+            space: self.spaces.id,
+            window: self.window_preferences(),
+            deck,
+        })
+    }
+
+    fn apply_pin_order(&mut self, order: &[u64]) {
+        let active = self.current().map(|t| t.id);
+        let ranks: BTreeMap<_, _> = order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        self.tabs.sort_by_key(|t| ranks[&t.id]);
+        self.active = self
+            .tabs
+            .iter()
+            .position(|t| Some(t.id) == active)
+            .unwrap_or(0);
+    }
+
     fn folder_key(&self, i: usize) -> String {
         format!("pin-folder:{}", self.workspace.shelves.folders[i].id)
     }
@@ -475,9 +624,194 @@ impl App {
         listed: bool,
         folder: Option<&str>,
     ) -> Result<()> {
+        let already_pinned = self.tabs[index].pin_id.is_some();
         self.set_pin(index, true)?;
-        let id = self.tabs[index].pin_id.unwrap();
-        self.library.execute("INSERT INTO pin_exchange(pin,attributes) VALUES(?1,json_object('listed',json(?2),'folder',?3)) ON CONFLICT(pin) DO UPDATE SET attributes=json_set(attributes,'$.listed',json(?2),'$.folder',?3)",params![id, if listed {"true"}else{"false"},folder]).map_err(spaces::database_error)?;
+        let pin = self.tabs[index].pin_id.unwrap();
+        let space = self.spaces.id;
+        let after = Placement {
+            listed,
+            folder: folder.map(str::to_owned),
+        };
+        let tx = self
+            .library
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(spaces::database_error)?;
+        let before = Placement::read(&tx, space, pin).map_err(spaces::database_error)?;
+        after.write(&tx, pin).map_err(spaces::database_error)?;
+        tx.commit().map_err(spaces::database_error)?;
+        if let Some(before) = before.filter(|prior| already_pinned && prior != &after) {
+            self.arm_close_undo()?;
+            if let Some(undo) = &mut self.workspace.undo {
+                undo.pin_move = Some(PinMove {
+                    space,
+                    prior: vec![(pin, before)],
+                    created_folder: None,
+                    order: None,
+                    after,
+                });
+            }
+        }
+        self.refresh_pin_placement()
+    }
+    pub(crate) unsafe fn move_selected_pins(
+        &mut self,
+        ids: &[u64],
+        folder: Option<&String>,
+        name: Option<&str>,
+    ) -> Result<()> {
+        self.place_selected_pins(ids, folder, name, None)
+    }
+
+    pub(crate) unsafe fn place_selected_pins(
+        &mut self,
+        ids: &[u64],
+        folder: Option<&String>,
+        name: Option<&str>,
+        anchor: Option<(u64, bool)>,
+    ) -> Result<()> {
+        let mut order = None;
+        let mut anchor_pin = None;
+        if let Some((pivot, after)) = anchor {
+            let Some(pin) = self
+                .tabs
+                .iter()
+                .find(|t| t.id == pivot)
+                .and_then(|t| t.pin_id)
+            else {
+                return Ok(());
+            };
+            anchor_pin = Some(pin);
+            let before: Vec<_> = self.tabs.iter().map(|t| t.id).collect();
+            let picked: HashSet<_> = ids.iter().copied().collect();
+            let mut next: Vec<_> = before
+                .iter()
+                .copied()
+                .filter(|id| !picked.contains(id))
+                .collect();
+            let Some(at) = next.iter().position(|id| *id == pivot) else {
+                return Ok(());
+            };
+            let at = at + usize::from(after);
+            next.splice(
+                at..at,
+                before.iter().copied().filter(|id| picked.contains(id)),
+            );
+            if before != next {
+                order = Some((before, next));
+            }
+        }
+        let session = order
+            .as_ref()
+            .and_then(|(_, next)| self.ordered_pin_session(next));
+        let space = self.spaces.id;
+        let tx = self
+            .library
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(spaces::database_error)?;
+        let mut created_folder = None;
+        let destination = if let Some(name) = name {
+            let id: String = tx
+                .query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))
+                .map_err(spaces::database_error)?;
+            let data = serde_json::json!({"id":id,"name":name,"parent":null}).to_string();
+            insert_folder(&tx, space, &data).map_err(spaces::database_error)?;
+            created_folder = Some(data);
+            id
+        } else if let Some(id) = folder {
+            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM space_exchange e,json_each(e.extras,'$.folders') f WHERE e.space=? AND json_extract(f.value,'$.id')=? AND json_type(f.value,'$.feed') IS NOT 'text')", params![space,id],|r|r.get(0)).map_err(spaces::database_error)?;
+            if !exists {
+                return Ok(());
+            }
+            id.clone()
+        } else {
+            return Ok(());
+        };
+        let after = Placement {
+            listed: true,
+            folder: Some(destination),
+        };
+        if let Some(pin) = anchor_pin {
+            if Placement::read(&tx, space, pin)
+                .map_err(spaces::database_error)?
+                .as_ref()
+                != Some(&after)
+            {
+                return Ok(());
+            }
+        }
+        let mut prior = Vec::new();
+        let mut changed = false;
+        for tab_id in ids {
+            let Some(pin) = self
+                .tabs
+                .iter()
+                .find(|t| t.id == *tab_id && t.pinned)
+                .and_then(|t| t.pin_id)
+            else {
+                return Ok(());
+            };
+            if pin_sharing::shared(&tx, self.spaces.profile, pin).map_err(spaces::database_error)? {
+                return Err(Error::new(
+                    E_INVALIDARG,
+                    "Pins kept in every Space cannot move into a Space folder.",
+                ));
+            }
+            let Some(before) = Placement::read(&tx, space, pin).map_err(spaces::database_error)?
+            else {
+                return Ok(());
+            };
+            if before != after {
+                after.write(&tx, pin).map_err(spaces::database_error)?;
+                changed = true;
+            }
+            prior.push((pin, before));
+        }
+        if let Some(session) = &session {
+            session.write(&tx).map_err(spaces::database_error)?;
+        }
+        tx.commit().map_err(spaces::database_error)?;
+        self.selected_tabs.clear();
+        if let Some((_, next)) = &order {
+            self.apply_pin_order(next);
+        }
+        if changed || order.is_some() {
+            self.arm_close_undo()?;
+            if let Some(undo) = &mut self.workspace.undo {
+                undo.pin_move = Some(PinMove {
+                    space,
+                    prior,
+                    after,
+                    created_folder,
+                    order,
+                });
+            }
+        }
+        self.refresh_pin_placement()
+    }
+    pub(crate) unsafe fn undo_pin_move(&mut self, change: PinMove) -> Result<bool> {
+        if let Some((_, after)) = &change.order {
+            if self.tabs.iter().map(|t| t.id).ne(after.iter().copied()) {
+                return Ok(false);
+            }
+        }
+        let session = change
+            .order
+            .as_ref()
+            .and_then(|(before, _)| self.ordered_pin_session(before));
+        if self.spaces.id != change.space
+            || !change
+                .restore(&mut self.library, session.as_ref())
+                .map_err(spaces::database_error)?
+        {
+            return Ok(false);
+        }
+        if let Some((before, _)) = &change.order {
+            self.apply_pin_order(before);
+        }
+        self.refresh_pin_placement()?;
+        Ok(true)
+    }
+    unsafe fn refresh_pin_placement(&mut self) -> Result<()> {
         self.workspace
             .shelves
             .load(&self.library)
@@ -485,29 +819,6 @@ impl App {
         self.reveal_active();
         self.invalidate();
         Ok(())
-    }
-    pub(crate) unsafe fn arrange_pin(&mut self, index: usize, x: f32, y: f32) -> Result<()> {
-        let mut options = vec![
-            "Pin as a row".to_owned(),
-            "Pin as a square".to_owned(),
-            "New folder…".to_owned(),
-        ];
-        let folders: Vec<_> = self
-            .workspace
-            .shelves
-            .folders
-            .iter()
-            .filter(|f| f.space == self.spaces.id)
-            .map(|f| (f.id.clone(), f.name.clone()))
-            .collect();
-        options.extend(folders.iter().map(|(_, name)| format!("Move to {name}")));
-        match self.choose(x, y, options.iter().map(String::as_str), "")? {
-            Some(0) => self.write_pin_row(index, true, None),
-            Some(1) => self.write_pin_row(index, false, None),
-            Some(2) => self.ask_name(NameTarget::PinFolder(self.tabs[index].id), "New folder"),
-            Some(i) => self.write_pin_row(index, true, Some(&folders[i - 3].0)),
-            None => Ok(()),
-        }
     }
     pub(crate) unsafe fn create_pin_folder(&mut self, tab: u64, name: &str) -> Result<()> {
         let Some(index) = self.tabs.iter().position(|t| t.id == tab) else {
@@ -536,7 +847,7 @@ impl App {
             .query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))
             .map_err(spaces::database_error)?;
         let folder = serde_json::json!({"id":id,"name":name,"parent":parent}).to_string();
-        self.library.execute("INSERT INTO space_exchange(space,extras) VALUES(?1,json_object('folders',json_array(json(?2)))) ON CONFLICT(space) DO UPDATE SET extras=json_insert(json_set(extras,'$.folders',COALESCE(json_extract(extras,'$.folders'),json('[]'))),'$.folders[#]',json(?2))",params![self.spaces.id,folder]).map_err(spaces::database_error)?;
+        insert_folder(&self.library, self.spaces.id, &folder).map_err(spaces::database_error)?;
         self.write_pin_row(index, true, Some(&id))
     }
     pub(crate) unsafe fn pin_home(&mut self, index: usize) -> Result<()> {
@@ -558,6 +869,58 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn undo_pin_move_respects_later_moves_and_removed_source_folders() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE pins(id INTEGER PRIMARY KEY,space INTEGER);
+            INSERT INTO pins VALUES(10,2);
+            CREATE TABLE pin_exchange(pin INTEGER PRIMARY KEY,attributes TEXT);
+            CREATE TABLE space_exchange(space INTEGER PRIMARY KEY,extras TEXT);",
+        )
+        .unwrap();
+        let placement = |f: &str| Placement {
+            listed: true,
+            folder: Some(f.into()),
+        };
+        let movement = PinMove {
+            space: 2,
+            prior: vec![(10, placement("source"))],
+            created_folder: None,
+            after: placement("target"),
+            order: None,
+        };
+        placement("later").write(&db, 10).unwrap();
+        assert!(!movement.restore(&mut db, None).unwrap());
+        assert!(Placement::read(&db, 2, 10).unwrap() == Some(placement("later")));
+        movement.after.write(&db, 10).unwrap();
+        assert!(!movement.restore(&mut db, None).unwrap());
+        db.execute(
+            "INSERT INTO space_exchange VALUES(2,?1)",
+            [r#"{"folders":[{"id":"source"}]}"#],
+        )
+        .unwrap();
+        assert!(movement.restore(&mut db, None).unwrap());
+        assert!(Placement::read(&db, 2, 10).unwrap() == Some(placement("source")));
+    }
+    #[test]
+    fn registered_pin_sites_respect_multi_label_suffixes_tenants_and_addresses() {
+        for (host, site) in [
+            ("www.shop.example.co.uk", Some("example.co.uk")),
+            ("example.com", Some("example.com")),
+            ("a.github.io", Some("a.github.io")),
+            ("github.io", None),
+            ("127.0.0.1", None),
+            ("[::1]", None),
+            ("localhost", None),
+        ] {
+            assert_eq!(
+                pin_site(&format!("https://{host}/")).as_deref(),
+                site,
+                "{host}"
+            );
+        }
+    }
+    #[test]
     fn folder_tree_sanitizes_cycles_missing_parents_depth_and_cross_space_ids() {
         let mut shelves = Shelves::default();
         for (space, id, parent) in [
@@ -572,6 +935,7 @@ mod tests {
             (2, "root", Some("third")),
         ] {
             shelves.folders.push(Folder {
+                live: false,
                 space,
                 id: id.into(),
                 parent: parent.map(str::to_owned),

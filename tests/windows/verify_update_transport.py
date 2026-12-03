@@ -45,9 +45,12 @@ def check():
                    and item.get("executable") and item["profile"]["test"] and "bin" in item["target"]["kind"]]
     requests = []
     manifest = f"{hashlib.sha256(BODY).hexdigest()}  Silune.exe\n".encode()
+    metadata = json.dumps({"tag_name": "v9.0.0", "body": "Faster startup.\nImproved playback.", "draft": False, "prerelease": False, "assets": [
+        {"name": name, "browser_download_url": f"https://github.com/test/repo/releases/download/v9.0.0/{name}"}
+        for name in ("Silune.exe", "SHA256SUMS.txt")]}).encode()
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            data = {"/valid/Silune.exe": BODY, "/corrupt/Silune.exe": BODY + b"corruption",
+            data = {"/latest": metadata, "/valid/Silune.exe": BODY, "/corrupt/Silune.exe": BODY + b"corruption",
                     "/valid/SHA256SUMS.txt": manifest, "/corrupt/SHA256SUMS.txt": manifest}.get(self.path)
             if data is None:
                 self.send_error(404)
@@ -77,8 +80,16 @@ def check():
                 server.shutdown()
                 worker.join()
     assert requests == [f"/{case}/{asset}" for case in ("corrupt", "valid", "corrupt")
-                        for asset in ("SHA256SUMS.txt", "Silune.exe")], requests
-    return {"verified_https_stage": True, "rejected_corrupt_download": True, "preserved_staged_update": True}
+                        for asset in ("SHA256SUMS.txt", "Silune.exe")] + [
+                            "/latest", "/valid/SHA256SUMS.txt", "/valid/Silune.exe"] * 2, requests
+    return {"verified_https_stage": True, "rejected_corrupt_download": True, "preserved_staged_update": True,
+            "automatic_verified_download": True, "per_installation_persistence_and_notice": True,
+            "disabled_preference_respected": True, "older_worker_preserves_newer_stage": True,
+            "scheduled_stable_release_check": True, "single_check_across_windows": True,
+            "about_shows_available_fetching_and_ready": True,
+            "release_notes_and_relative_check_time_survive_restart": True,
+            "manual_install_stages_only_the_selected_release": True,
+            "metadata_checks_independent_of_installation": True}
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ use crate::*;
 impl App {
     pub(crate) unsafe fn float_playing_video(&self) {
         if self.floating_video.is_none()
+            && self.system_float.is_none()
             && self.browser_options.get().auto_float
             && self.presentation.is_none()
             && self
@@ -27,6 +28,7 @@ impl App {
             return Ok(());
         };
         let id = self.current().unwrap().id;
+        let profile = self.spaces.profile;
         let hwnd = self.hwnd;
         let args = serde_json::json!({"expression":include_str!("../target/web/picture-in-picture.js").replace("AUTO_TRIGGER", if automatic { "true" } else { "false" }),"userGesture":true,"awaitPromise":true,"returnByValue":true});
         web.CallDevToolsProtocolMethod(
@@ -38,7 +40,7 @@ impl App {
                         serde_json::from_str(&data).unwrap_or_default();
                     if automatic {
                         if status.is_ok() && response["result"]["value"] == "open" {
-                            emit(hwnd, Event::SystemFloatStarted(id));
+                            emit(hwnd, Event::SystemFloatStarted(id, profile));
                         }
                         return Ok(());
                     }
@@ -98,13 +100,22 @@ impl App {
         let Some(web) = self.current().and_then(|t| t.web.as_ref()) else {
             return Ok(());
         };
-        let sheet = serde_json::json!(include_str!("reader.css"));
+        let sheet = serde_json::json!(concat!(
+            include_str!("design_system/page-controls.css"),
+            "\n",
+            include_str!("design_system/reader.css"),
+            "\n",
+            include_str!("design_system/button.css"),
+            "\n",
+            include_str!("design_system/tooltip.css")
+        ));
         let script = include_str!("../target/web/reader.js")
             .replace(
                 "READER_THEME",
                 &self.browser_options.get().reader_theme.to_string(),
             )
-            .replace("READER_SHEET", &sheet.to_string());
+            .replace("READER_SHEET", &sheet.to_string())
+            .replace("BROWSER_TOOLTIP_WIDGET", crate::tooltip::widget());
         let hwnd = self.hwnd;
         let args =
             serde_json::json!({"expression":script,"awaitPromise":true,"returnByValue":true});

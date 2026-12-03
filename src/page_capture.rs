@@ -22,15 +22,63 @@ pub(crate) unsafe fn command(
     args: Value,
     done: impl Fn(Result<Value>) -> Result<()> + 'static,
 ) -> Result<()> {
-    web.CallDevToolsProtocolMethod(
-        method,
-        PCWSTR(wide(&args.to_string()).as_ptr()),
-        &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, text| {
+    target_command(web, None, method, args, done)
+}
+pub(crate) unsafe fn in_page_world(
+    web: &ICoreWebView2,
+    name: &'static str,
+    evaluate: impl Fn(i64) -> Result<()> + Clone + 'static,
+) -> Result<()> {
+    let target = web.clone();
+    page_capture::command(web, w!("Page.getFrameTree"), json!({}), move |reply| {
+        let Ok(tree) = reply else { return Ok(()) };
+        let frame = &tree["frameTree"]["frame"];
+        if !frame["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://") || url.starts_with("http://"))
+        {
+            return Ok(());
+        }
+        let evaluate = evaluate.clone();
+        page_capture::command(
+            &target,
+            w!("Page.createIsolatedWorld"),
+            json!({"frameId": frame["id"], "worldName": name}),
+            move |reply| {
+                let Some(context) = reply.ok().and_then(|r| r["executionContextId"].as_i64())
+                else {
+                    return Ok(());
+                };
+                evaluate(context)
+            },
+        )
+    })
+}
+pub(crate) unsafe fn target_command(
+    web: &ICoreWebView2,
+    session: Option<&str>,
+    method: PCWSTR,
+    args: Value,
+    done: impl Fn(Result<Value>) -> Result<()> + 'static,
+) -> Result<()> {
+    let parameters = wide(&args.to_string());
+    let handler =
+        CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, text| {
             done(status.and_then(|_| {
                 serde_json::from_str(&text).map_err(|_| invalid("Invalid response from WebView2"))
             }))
-        })),
-    )
+        }));
+    if let Some(id) = session {
+        web.cast::<ICoreWebView2_11>()?
+            .CallDevToolsProtocolMethodForSession(
+                PCWSTR(wide(id).as_ptr()),
+                method,
+                PCWSTR(parameters.as_ptr()),
+                &handler,
+            )
+    } else {
+        web.CallDevToolsProtocolMethod(method, PCWSTR(parameters.as_ptr()), &handler)
+    }
 }
 struct Capture {
     hwnd: HWND,
@@ -207,7 +255,7 @@ impl App {
             0 => command(
                 &web,
                 w!("Runtime.evaluate"),
-                json!({"expression":include_str!("../target/web/capture-area.js"),"awaitPromise":true,"returnByValue":true}),
+                json!({"expression":crate::browser::with_hint_style(include_str!("../target/web/capture-area.js")),"awaitPromise":true,"returnByValue":true}),
                 move |response| {
                     let result = response.and_then(|v| {
                         if !v["exceptionDetails"].is_null() {

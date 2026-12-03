@@ -2,6 +2,61 @@
 use crate::components::{ControlState, Palette, Value};
 use crate::*;
 
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+
+unsafe extern "system" fn field_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    if msg == WM_LBUTTONDOWN && GetWindowTextLengthW(hwnd) == 0 {
+        if let Ok(parent) = GetParent(hwnd) {
+            let _ = PostMessageW(
+                Some(parent),
+                WM_COMMAND,
+                WPARAM(FIELD_ID | ((EN_SETFOCUS as usize) << 16)),
+                LPARAM(hwnd.0 as isize),
+            );
+        }
+    }
+    let result = DefSubclassProc(hwnd, msg, w, l);
+    if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS) {
+        if let Ok(parent) = GetParent(hwnd) {
+            let _ = InvalidateRect(Some(parent), None, false);
+        }
+    }
+    if msg == WM_PAINT && GetFocus() != hwnd && GetWindowTextLengthW(hwnd) == 0 {
+        let dc = GetDC(Some(hwnd));
+        if !dc.is_invalid() {
+            let saved = SaveDC(dc);
+            let mut r = RECT::default();
+            let _ = GetClientRect(hwnd, &mut r);
+            let brush = HBRUSH(native_bubbles::edit_color(dc).0 as _);
+            FillRect(dc, &r, brush);
+            SetTextColor(dc, native_bubbles::palette().secondary);
+            SetBkMode(dc, TRANSPARENT);
+            let font = SendMessageW(hwnd, WM_GETFONT, None, None);
+            if font.0 != 0 {
+                SelectObject(dc, HGDIOBJ(font.0 as _));
+            }
+            r.right -= (SendMessageW(hwnd, EM_GETMARGINS, None, None).0 >> 16) as i32;
+            let mut cue: Vec<u16> = "Find a setting".encode_utf16().collect();
+            DrawTextW(
+                dc,
+                &mut cue,
+                &mut r,
+                DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            let _ = RestoreDC(dc, saved);
+            ReleaseDC(Some(hwnd), dc);
+        }
+    }
+    result
+}
+pub(crate) const REVEAL_TIMER: usize = 0x798;
 pub(crate) const FIELD_ID: usize = 380;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct Hit {
@@ -11,6 +66,8 @@ pub(crate) struct Hit {
 }
 pub(crate) struct Search {
     pub edit: HWND,
+    pub revealed: Option<Instant>,
+    pub previewing: bool,
     font: Cell<HFONT>,
     dpi: Cell<u32>,
     pub query: String,
@@ -33,6 +90,7 @@ impl Search {
             None,
             None,
         )?;
+        native_bubbles::attach(edit, native_bubbles::Role::Control);
         SetLayeredWindowAttributes(edit, COLORREF(0), 255, LWA_ALPHA)?;
         SendMessageW(edit, EM_SETLIMITTEXT, Some(WPARAM(160)), None);
         let cue = wide("Find a setting");
@@ -42,8 +100,12 @@ impl Search {
             Some(WPARAM(1)),
             Some(LPARAM(cue.as_ptr() as isize)),
         );
+        SetWindowSubclass(edit, Some(field_proc), 1, 0).ok()?;
+        keycaps::FieldHint::Search.attach(edit)?;
         Ok(Self {
             edit,
+            revealed: None,
+            previewing: false,
             font: Cell::default(),
             dpi: Cell::default(),
             query: String::new(),
@@ -51,10 +113,21 @@ impl Search {
             selected: 0,
         })
     }
-    pub(crate) unsafe fn layout(&self, visible: bool, x: f32, y: f32, scale: f32) {
+    pub(crate) unsafe fn layout(
+        &self,
+        visible: bool,
+        x: f32,
+        y: f32,
+        width: f32,
+        scale: f32,
+        dark: bool,
+    ) {
         if !visible {
             let _ = ShowWindow(self.edit, SW_HIDE);
             return;
+        }
+        if SetWindowLongPtrW(self.edit, GWLP_USERDATA, dark as isize) != dark as isize {
+            let _ = InvalidateRect(Some(self.edit), None, true);
         }
         let dpi = (96. * scale).round() as u32;
         if self.dpi.get() != dpi {
@@ -72,7 +145,7 @@ impl Search {
             Some(HWND_TOP),
             (x * scale).round() as i32,
             (y * scale).round() as i32,
-            (95. * scale).round() as i32,
+            (width * scale).round() as i32,
             (19. * scale).round() as i32,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
@@ -97,6 +170,9 @@ impl Search {
                         || original.contains(w)
                         || section.contains(w)
                         || aliases.contains(w)
+                        || setting
+                            .parent()
+                            .is_some_and(|g| g.label().to_lowercase().contains(w))
                 }) {
                     let rank = if label == query {
                         0
@@ -158,7 +234,11 @@ impl Search {
             .trim()
             .to_string();
         if self.query != query {
-            self.hits = Self::localized(&query, pack);
+            self.hits = if query.is_empty() {
+                App::suggested_settings()
+            } else {
+                Self::localized(&query, pack)
+            };
             self.query = query;
             self.selected = 0;
         }
@@ -167,9 +247,13 @@ impl Search {
         if GetWindowTextLengthW(self.edit) > 0 {
             let _ = SetWindowTextW(self.edit, w!(""));
         }
+        self.revealed = None;
         self.query.clear();
         self.hits.clear();
         self.selected = 0;
+    }
+    pub(crate) fn active(&self) -> bool {
+        !self.query.is_empty() || !self.hits.is_empty()
     }
     pub(crate) fn travel(&mut self, delta: isize) {
         self.selected = self
@@ -188,6 +272,27 @@ impl Drop for Search {
     }
 }
 impl App {
+    fn suggested_settings() -> Vec<Hit> {
+        use setting_controls::Setting::*;
+        [
+            (Page::Appearance, Theme),
+            (Page::Tabs, Workspace(workspace_settings::Item::Sleep)),
+            (
+                Page::Downloads,
+                Encoding(download_encoding::OptionKey::Image),
+            ),
+            (Page::Privacy, Shield),
+        ]
+        .into_iter()
+        .filter_map(|(page, target)| {
+            Some(Hit {
+                page,
+                row: page.controls().iter().position(|s| *s == target)?,
+                note: None,
+            })
+        })
+        .collect()
+    }
     pub(crate) fn search_slice(&self) -> std::ops::Range<usize> {
         let card = self.settings_card();
         let r = card.row(0);
@@ -198,8 +303,22 @@ impl App {
         let first = (self.settings_search.selected + 1).saturating_sub(capacity);
         first..(first + capacity).min(count)
     }
-    pub(crate) unsafe fn focus_settings_search(&self, select: bool) {
+    pub(crate) fn search_switch_contains(&self, index: usize, x: f32, y: f32) -> bool {
+        let slice = self.search_slice();
+        if !slice.contains(&index) {
+            return false;
+        }
+        let r = self.settings_card().row(index - slice.start);
+        let cy = (r.top + r.bottom) * 0.5;
+        (r.right - 52. ..=r.right - 8.).contains(&x) && (y - cy).abs() <= 14.
+    }
+    pub(crate) unsafe fn focus_settings_search(&mut self, select: bool) {
         let _ = SetFocus(Some(self.settings_search.edit));
+        if self.settings_search.query.is_empty() {
+            self.settings_search.hits = Self::suggested_settings();
+            self.settings_search.selected = 0;
+            self.invalidate();
+        }
         if select {
             SendMessageW(
                 self.settings_search.edit,
@@ -218,7 +337,6 @@ impl App {
                     continue;
                 };
                 self.open_settings_page(page)?;
-                self.advanced_settings = true;
                 if self.visible_settings().contains(&target) {
                     return Err(Error::new(E_FAIL, "Group child visible before expansion"));
                 }
@@ -268,11 +386,8 @@ impl App {
         target: setting_controls::Setting,
     ) -> Result<()> {
         self.open_settings_page(page)?;
-        if !self.visible_settings().contains(&target) {
-            self.advanced_settings = true;
-        }
         if let Some(group) = target.parent() {
-            for ancestor in group.ancestors() {
+            for ancestor in group.ancestors().collect::<Vec<_>>().into_iter().rev() {
                 if !self.expanded_groups.contains(&ancestor) {
                     self.expanded_groups.push(ancestor);
                 }
@@ -282,6 +397,10 @@ impl App {
             self.settings_focus = 4000 + row as i32;
         }
         self.reveal_setting();
+        if self.chrome_motion() {
+            self.settings_search.revealed = Some(Instant::now());
+            SetTimer(Some(self.hwnd), REVEAL_TIMER, 16, None);
+        }
         let _ = SetFocus(Some(self.hwnd));
         self.invalidate();
         Ok(())
@@ -291,10 +410,18 @@ impl App {
             0x26 | 0x28 => self
                 .settings_search
                 .travel(if key == 0x26 { -1 } else { 1 }),
-            0x0d if !self.settings_search.query.is_empty() => {
+            0x20 if GetKeyState(VK_CONTROL.0 as i32) < 0 && self.settings_search.active() => {
+                if let Some(hit) = self.settings_search.hits.get(self.settings_search.selected) {
+                    let setting = hit.page.controls()[hit.row];
+                    if matches!(setting.value(self), Value::Toggle(_)) {
+                        setting.activate(self, 0., 0.)?;
+                    }
+                }
+            }
+            0x0d if self.settings_search.active() => {
                 self.choose_setting_hit(self.settings_search.selected)?
             }
-            0x1b if !self.settings_search.query.is_empty() => self.settings_search.clear(),
+            0x1b if self.settings_search.active() => self.settings_search.clear(),
             0x1b => {
                 let _ = SetFocus(Some(self.hwnd));
                 self.settings_focus = 3000
@@ -303,9 +430,7 @@ impl App {
                         .position(|p| *p == self.settings_page)
                         .unwrap() as i32;
             }
-            0x09 if !self.settings_search.query.is_empty()
-                && !self.settings_search.hits.is_empty() =>
-            {
+            0x09 if self.settings_search.active() && !self.settings_search.hits.is_empty() => {
                 self.choose_setting_hit(self.settings_search.selected)?;
             }
             0x09 => {
@@ -332,7 +457,11 @@ impl App {
         let card = self.settings_card();
         let r = card.row(0);
         g.text(
-            &format!("Settings matching “{}”", search.query),
+            &if search.query.is_empty() {
+                "Suggested settings".to_string()
+            } else {
+                format!("Settings matching “{}”", search.query)
+            },
             rect(r.left, r.top - 90., r.right, r.top - 40.),
             23.,
             ink,
@@ -349,6 +478,12 @@ impl App {
                 focused: index == search.selected,
                 ..self.control_state(8000 + index as i32)
             };
+            let target = hit.page.controls()[hit.row];
+            let page = self.language.text(hit.page.title());
+            let path = target.parent().map_or_else(
+                || page.to_string(),
+                |g| format!("{page} › {}", self.language.text(g.label())),
+            );
             card.paint_row(
                 g,
                 row,
@@ -356,7 +491,14 @@ impl App {
                     hit.note
                         .unwrap_or_else(|| hit.page.controls()[hit.row].label()),
                 ),
-                Value::Text(self.language.text(hit.page.title()).into()),
+                match hit.page.controls()[hit.row].value(self) {
+                    Value::Toggle(on) => Value::SearchToggle {
+                        on,
+                        path,
+                        enabled: target.enabled(self),
+                    },
+                    _ => Value::Text(format!("{path}  ›")),
+                },
                 state,
                 palette,
             );
@@ -382,6 +524,23 @@ impl App {
                     IsWindowVisible(edit).as_bool() && GetFocus() == edit,
                     "Settings search did not receive focus.",
                 )?;
+                self.focus_settings_search(true);
+                let idx = self
+                    .settings_search
+                    .hits
+                    .iter()
+                    .position(|hit| {
+                        hit.page.controls()[hit.row] == setting_controls::Setting::Shield
+                    })
+                    .ok_or_else(|| Error::new(E_FAIL, "Missing protection suggestion"))?;
+                let before = self.shield.get();
+                let r = self.settings_card().row(idx);
+                self.click(r.right - 30., (r.top + r.bottom) * 0.5)?;
+                expect(
+                    self.shield.get() != before && self.settings_search.active(),
+                    "Inline switch left search or failed to toggle",
+                )?;
+                self.click(r.right - 30., (r.top + r.bottom) * 0.5)?;
                 self.verify_control_scales(&[(edit, 12., 19.), (self.edit, 15., 24.)])?;
                 self.smoke_results["settings_search_and_omnibox_dpi_pass"] = true.into();
                 SetWindowTextW(edit, w!("appearance grain"))?;
@@ -400,8 +559,8 @@ impl App {
                 )?;
             }
             242 => {
-                let index = Page::Appearance
-                    .controls()
+                let index = self
+                    .visible_settings()
                     .iter()
                     .position(|s| *s == setting_controls::Setting::Grain)
                     .unwrap();
@@ -460,10 +619,8 @@ impl App {
                 self.choose_setting_hit(index)?;
                 let i = (self.settings_focus - 4000) as usize;
                 expect(
-                    self.settings_page == Page::Keyboard
-                        && self.advanced_settings
-                        && self.settings_slice().contains(&i),
-                    "Searching did not expand Advanced and reveal the result",
+                    self.settings_page == Page::Keyboard && self.settings_slice().contains(&i),
+                    "Search did not reveal the setting on its page",
                 )?;
                 let before = self.preferences.input.disable_middle.get();
                 self.settings_key(0x20, false)?;

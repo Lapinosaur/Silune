@@ -1,0 +1,48 @@
+#output-formats {
+    margin-block-end: var(--card-inline);
+    border-block-end: 1px solid var(--collection-line);
+}
+#output-formats summary {
+    padding-inline: var(--control-inline);
+    font-weight: 600;
+}
+#format-summary {
+    padding-inline-start: var(--gap);
+    font-size: .84rem;
+    font-weight: 400;
+    color: var(--collection-muted);
+}
+.format-controls label { display: grid; gap: var(--space); color: var(--collection-muted); font-size: .88rem; }
+.format-controls select { min-inline-size: 8rem; font-size: .93rem; }
+.downloads article::before {
+    grid-column: 1; grid-row: 1 / 3;
+    display: grid; place-items: center;
+    width: 32px; height: 32px;
+    border-radius: 7px; background: var(--option-hover); color: var(--collection-muted);
+    content: var(--file-symbol, "\e7c3") / "";
+    font: 17px/1 "Segoe Fluent Icons", "Segoe MDL2 Assets";
+}
+.downloads article[data-kind="video"] { --file-symbol: "\e714"; }
+.downloads article[data-kind="image"], .downloads article.capture { --file-symbol: "\eb9f"; }
+.downloads article[data-kind="audio"] { --file-symbol: "\e8d6"; }
+.downloads article[data-kind="archive"] { --file-symbol: "\e7b8"; }
+
+.downloads article strong { overflow-wrap: anywhere; }
+.transfer-detail, #downloads-empty { color: var(--collection-muted); }
+.downloads article small { font-variant-numeric: tabular-nums; }
+.transfer-detail { font-size: .8rem; overflow-wrap: anywhere; }
+.downloads progress {
+    grid-row: 4;
+    accent-color: var(--control-accent);
+    width: 100%; height: 5px;
+    margin-block: var(--space);
+}
+.capture { cursor: grab; user-select: none; }
+.capture:active { cursor: grabbing; }
+#downloads-empty { padding-block: var(--control-inline); }
+@media (prefers-reduced-motion: reduce) {
+    .downloads progress:indeterminate { visibility: hidden; }
+}
+#compression-preview img { max-width: 100%; height: auto; border-radius: var(--card-radius, 6px); }
+#compression-preview span, .compression-note { font-size: .8rem; color: var(--collection-muted); }
+.compression-note { margin: var(--gap) var(--control-inline) var(--control-inline); }

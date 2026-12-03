@@ -1,0 +1,55 @@
+.history-toolbar {
+    flex-wrap: wrap;
+    min-block-size: 36px;
+    margin-block-end: var(--gap);
+    padding-inline: var(--control-inline);
+    color: var(--collection-muted);
+    font-size: .88rem;
+}
+.history-toolbar label { gap: var(--space); cursor: pointer; }
+.history-toolbar label:has(:disabled) { cursor: not-allowed; }
+#history-selection { margin-inline-start: auto; color: var(--collection-ink); font-variant-numeric: tabular-nums; }
+.history-row:has(input:checked) { background-color: color-mix(in srgb, var(--control-accent) 13%, var(--collection-surface)); }
+.history-row a { min-width: 0; padding: 2px 0; border-radius: 3px; }
+.history-row strong, .history-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-row strong { line-height: 1.45; }
+.history-row .visits { color: var(--collection-muted); font-size: .8rem; line-height: 1.5; }
+.history-row .visits { font-variant-numeric: tabular-nums; }
+.history-icon { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; background: var(--option-hover); font-weight: 600; color: var(--collection-muted); }
+.history-icon img { width: auto; height: auto; max-width: 24px; max-height: 24px; object-fit: scale-down; }
+.history-row :is(a:hover, a:active) { background: transparent; box-shadow: none; }
+.history-row a:active strong { text-decoration: underline; }
+@media (hover: hover) {
+    .history-row:has(input:checked):hover { background-color: color-mix(in srgb, var(--control-accent) 20%, var(--collection-surface)); }
+    .history-row a:hover strong { text-decoration: underline; text-underline-offset: 2px; }
+}
+@media (forced-colors: none) {
+    .history-toolbar [data-intent="danger"] {
+        --button-line: color-mix(in srgb, var(--button-accent) 45%, var(--collection-surface));
+        background-color: color-mix(in srgb, var(--button-accent) 9%, var(--collection-surface));
+    }
+    .history dialog [data-intent="danger"] {
+        --button-ink: light-dark(white, #301719);
+        --button-hover: light-dark(#792024, #ffbcbc);
+        --button-pressed: light-dark(#60191b, #f38f92);
+        border-color: transparent;
+        background-color: var(--button-accent);
+    }
+}
+#history-empty { padding-block: var(--card-inline); color: var(--collection-muted); }
+#history-notice:empty { margin: 0; }
+.history dialog {
+    max-width: min(27rem, calc(100vw - 24px));
+    padding: var(--card-inline);
+    border: 1px solid var(--option-line);
+    border-radius: var(--control-radius);
+    background: var(--option-surface);
+    color: var(--collection-ink);
+    box-shadow: 0 8px 32px #0003;
+}
+.history dialog::backdrop { background: #0007; }
+.history dialog h2 { margin: 0; font-size: 1.15rem; font-weight: 600; }
+.history dialog p { line-height: 1.5; color: var(--collection-muted); overflow-wrap: anywhere; }
+@media (forced-colors: active) {
+    .history-row:has(input:checked) { box-shadow: inset 3px 0 Highlight; forced-color-adjust: none; background: Canvas; }
+}

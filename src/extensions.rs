@@ -46,6 +46,9 @@ unsafe fn read_list(list: Option<ICoreWebView2BrowserExtensionList>) -> Result<V
 }
 impl App {
     pub(crate) unsafe fn refresh_extensions(&self) -> Result<()> {
+        if self.pinned_start && self.current().is_none() {
+            return Ok(());
+        }
         self.list_extensions(false)
     }
     pub(crate) unsafe fn list_extensions(&self, menu: bool) -> Result<()> {
@@ -64,44 +67,81 @@ impl App {
             ))
     }
     pub(crate) unsafe fn extension_actions(&mut self) -> Result<()> {
+        let (x, y) = self.extension_anchor();
+        self.extension_actions_at(x, y)
+    }
+    pub(crate) unsafe fn extension_actions_at(&mut self, x: f32, y: f32) -> Result<()> {
         let enabled: Vec<_> = self
             .extensions
             .iter()
             .enumerate()
             .filter(|(_, ext)| ext.enabled)
             .collect();
-        let options = enabled
-            .iter()
-            .map(|(_, ext)| ext.name.as_str())
-            .chain(
-                (!enabled.is_empty() && self.private_folder.is_none())
-                    .then_some("Open a side panel for this tab…"),
-            )
-            .chain(["Manage extensions…"]);
-        let (x, y) = self.extension_anchor();
-        let choice = self.choose(x, y, options, "")?;
-        if let Some(index) = choice {
-            if let Some((index, _)) = enabled.get(index) {
+        if !enabled.is_empty() {
+            let action = |id, label, glyph, path, group, help: &str| menu_appearance::Command {
+                path,
+                help: help.to_owned(),
+                ..menu_appearance::Command::new(id, label, glyph, group)
+            };
+            let mut rows: Vec<_> = enabled
+                .iter()
+                .enumerate()
+                .map(|(i, (_, ext))| {
+                    action(
+                        i + 1,
+                        ext.name.as_str(),
+                        0xea86,
+                        &[],
+                        "Extensions",
+                        "Open this extension for the current tab.",
+                    )
+                })
+                .collect();
+            let count = enabled.len();
+            if self.private_folder.is_none() {
+                for (i, (_, ext)) in enabled.iter().enumerate() {
+                    let (label, path): (&str, &'static [&'static str]) = if count == 1 {
+                        ("Open in side panel", &[])
+                    } else {
+                        (ext.name.as_str(), &["Open in side panel"])
+                    };
+                    rows.push(action(
+                        count + i + 1,
+                        label,
+                        0xe89f,
+                        path,
+                        "Actions",
+                        "Open the extension beside this tab.",
+                    ));
+                }
+            }
+            let manage_id = rows.len() + 1;
+            rows.push(action(
+                manage_id,
+                "Manage extensions",
+                0xe713,
+                &[],
+                "Actions",
+                "Open extension settings.",
+            ));
+            let Some(choice) = self.show_commands(x, y, &rows)? else {
+                return Ok(());
+            };
+            if let Some((index, _)) = enabled.get(choice) {
                 return self.open_extension_popup(*index);
             }
-            if index == enabled.len() && !enabled.is_empty() && self.private_folder.is_none() {
-                let selected = if enabled.len() == 1 {
-                    Some(0)
-                } else {
-                    self.choose(x, y, enabled.iter().map(|(_, e)| e.name.as_str()), "")?
-                };
-                if let Some(choice) = selected {
-                    return self.discover_extension_action(enabled[choice].0, true);
+            if choice + 1 != manage_id {
+                if let Some((index, _)) = enabled.get(choice - count) {
+                    return self.discover_extension_action(*index, true);
                 }
                 return Ok(());
             }
-            self.settings_page = Page::Extensions;
-            if !self.settings_open {
-                self.action(Action::Settings)?;
-            }
-            self.invalidate();
         }
-        Ok(())
+        // With no enabled actions the toolbar button opens its only destination directly.
+        if !self.settings_open {
+            self.action(Action::Settings)?;
+        }
+        self.open_settings_page(Page::Extensions)
     }
     pub(crate) unsafe fn add_extension(&self, path: &str) -> Result<()> {
         let hwnd = self.hwnd;
@@ -243,37 +283,38 @@ impl App {
             )
             .optional()
             .map_err(spaces::database_error)?;
-        let mut options = vec![action, "Remove extension"];
-        let scope_option = sites
-            .as_ref()
-            .filter(|_| extension.enabled)
-            .map(|_| options.len());
-        if sites.is_some() && extension.enabled {
-            options.push("Where it runs…");
-        }
-        let popup_option = extension.enabled.then_some(options.len());
+        use menu_appearance::Command;
+        let mut commands = vec![
+            Command::new(1, action, 0xe7e8, "Extension"),
+            Command::new(
+                2,
+                if extension.pinned {
+                    "Unpin from toolbar"
+                } else {
+                    "Pin to toolbar"
+                },
+                0xe718,
+                "Extension",
+            ),
+        ];
         if extension.enabled {
-            options.push("Open extension popup");
-        }
-        let pin_option = options.len();
-        options.push(if extension.pinned {
-            "Unpin from toolbar"
-        } else {
-            "Pin to toolbar"
-        });
-        let options_page = extension.enabled.then_some(options.len());
-        if extension.enabled {
-            options.push("Extension options…");
-        }
-        match self.choose(x, y, options.into_iter(), "")? {
-            Some(i) if i == pin_option => self.set_extension_pin(index, !extension.pinned),
-            Some(i) if Some(i) == options_page => self.show_extension_options(index),
-            Some(i) if Some(i) == popup_option => self.open_extension_popup(index),
-            Some(i) if Some(i) == scope_option => {
-                self.choose_extension_scope(extension.id.clone(), sites.as_deref(), x, y)
+            commands.push(Command::new(3, "Open extension popup", 0xe8a7, "Actions"));
+            commands.push(Command::new(4, "Extension options", 0xe713, "Actions"));
+            if sites.is_some() {
+                commands.push(Command::new(5, "Site access", 0xe72e, "Actions"));
             }
+        }
+        commands.push(Command {
+            destructive: true,
+            ..Command::new(6, "Remove extension", 0xe74d, "")
+        });
+        match self.show_commands(x, y, &commands)? {
             Some(0) => self.enable_extension(index, !extension.enabled),
-            Some(1)
+            Some(1) => self.set_extension_pin(index, !extension.pinned),
+            Some(2) => self.open_extension_popup(index),
+            Some(3) => self.show_extension_options(index),
+            Some(4) => self.choose_extension_scope(extension.id.clone(), sites.as_deref(), x, y),
+            Some(5)
                 if MessageBoxW(
                     Some(self.hwnd),
                     PCWSTR(

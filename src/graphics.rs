@@ -1,4 +1,8 @@
 //! GPU-composed transparent chrome. No continuous rendering loop: pages scroll independently.
+#[path = "column_fade.rs"]
+mod column_fade;
+#[path = "loading_ring.rs"]
+mod loading_ring;
 #[path = "pictograms.rs"]
 mod pictograms;
 pub(crate) use pictograms::Icon;
@@ -32,6 +36,10 @@ pub fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
         b: (rgb & 255) as f32 / 255.,
         a,
     }
+}
+
+pub(crate) fn preview_radius(r: D2D_RECT_F) -> f32 {
+    (r.right - r.left).min(r.bottom - r.top).max(0.) * 0.5
 }
 
 fn lens_source(
@@ -97,14 +105,20 @@ pub struct Graphics {
     composition: IDCompositionDevice,
     _target: IDCompositionTarget,
     visual: IDCompositionVisual,
+    column_target: std::cell::RefCell<Option<IDCompositionTarget>>,
+    pub(crate) drawing_column: std::cell::Cell<bool>,
     write: IDWriteFactory,
     gradients: std::cell::RefCell<std::collections::BTreeMap<Vec<u32>, ID2D1LinearGradientBrush>>,
     formats: std::cell::RefCell<std::collections::BTreeMap<(u32, Alignment), IDWriteTextFormat>>,
+    address_label: std::cell::RefCell<Option<(String, f32, String)>>,
+    provider_icons: std::cell::RefCell<std::collections::BTreeMap<(usize, u32), ID2D1SvgDocument>>,
     marks: std::cell::RefCell<std::collections::BTreeMap<(u32, String), Mark>>,
     scale: std::cell::Cell<f32>,
     symbols: pictograms::Symbols,
+    rings: std::cell::RefCell<loading_ring::Rings>,
     brush: ID2D1SolidColorBrush,
     grain_brush: ID2D1BitmapBrush1,
+    preview_masks: std::cell::RefCell<std::collections::BTreeMap<(u32, u32), ID2D1Geometry>>,
     lens_surface: std::cell::RefCell<Option<ID2D1Bitmap1>>,
     width: u32,
     height: u32,
@@ -212,14 +226,20 @@ impl Graphics {
             composition,
             _target: target,
             visual,
+            column_target: Default::default(),
+            drawing_column: Default::default(),
             write,
             gradients: Default::default(),
             formats: Default::default(),
+            provider_icons: Default::default(),
             marks: Default::default(),
+            address_label: Default::default(),
             scale: std::cell::Cell::new(1.),
             symbols: pictograms::Symbols::new(&factory)?,
+            rings: Default::default(),
             brush,
             grain_brush,
+            preview_masks: Default::default(),
             lens_surface: Default::default(),
             width: width.max(1),
             height: height.max(1),
@@ -268,6 +288,7 @@ impl Graphics {
         self.bind()
     }
     pub unsafe fn begin(&self, scale: f32, opaque: bool) {
+        self.rings.borrow_mut().begin();
         self.scale.set(scale);
         self.text_surface(opaque);
         self.context.BeginDraw();
@@ -285,7 +306,11 @@ impl Graphics {
     }
     pub unsafe fn end(&self) -> Result<()> {
         self.context.EndDraw(None, None)?;
-        self.chain.Present(1, DXGI_PRESENT(0)).ok()
+        if self.drawing_column.get() {
+            return Ok(());
+        }
+        self.chain.Present(1, DXGI_PRESENT(0)).ok()?;
+        self.rings.borrow_mut().present(self)
     }
     pub unsafe fn grain(&self, area: D2D_RECT_F, intensity: u8) {
         if intensity != 0 {
@@ -355,6 +380,52 @@ impl Graphics {
         );
         Ok(())
     }
+    pub(crate) unsafe fn with_preview_clip(&self, area: D2D_RECT_F, draw: impl FnOnce()) {
+        let radius = preview_radius(area);
+        if radius == 0. {
+            return;
+        }
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        let key = (w.to_bits(), h.to_bits());
+        let geometry = {
+            let mut masks = self.preview_masks.borrow_mut();
+            if let Some(mask) = masks.get(&key) {
+                mask.clone()
+            } else {
+                let mask = self.context.GetFactory().and_then(|factory| {
+                    factory
+                        .CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
+                            rect: rect(0., 0., w, h),
+                            radiusX: radius,
+                            radiusY: radius,
+                        })?
+                        .cast::<ID2D1Geometry>()
+                });
+                let Ok(mask) = mask else { return };
+                if masks.len() >= 32 {
+                    masks.clear();
+                }
+                masks.insert(key, mask.clone());
+                mask
+            }
+        };
+        let mut transform = windows_numerics::Matrix3x2::identity();
+        transform.M31 = area.left;
+        transform.M32 = area.top;
+        let mut layer = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: area,
+            geometricMask: std::mem::ManuallyDrop::new(Some(geometry)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: transform,
+            opacity: 1.,
+            ..Default::default()
+        };
+        self.context.PushLayer(&layer, None);
+        std::mem::ManuallyDrop::drop(&mut layer.geometricMask);
+        draw();
+        self.context.PopLayer();
+    }
+
     pub unsafe fn cover(&self, bitmap: &ID2D1Bitmap1, area: D2D_RECT_F) {
         let size = bitmap.GetSize();
         let width = area.right - area.left;
@@ -368,6 +439,78 @@ impl Graphics {
             1.,
             D2D1_INTERPOLATION_MODE_LINEAR,
             Some(&rect(dx, dy, size.width - dx, size.height - dy)),
+            None,
+        );
+    }
+    pub(crate) unsafe fn provider_icon(
+        &self,
+        index: usize,
+        x: f32,
+        y: f32,
+        size: f32,
+        ink: u32,
+    ) -> bool {
+        let Ok(context) = self.context.cast::<ID2D1DeviceContext5>() else {
+            return false;
+        };
+        let mut icons = self.provider_icons.borrow_mut();
+        if let std::collections::btree_map::Entry::Vacant(entry) = icons.entry((index, ink)) {
+            let source = crate::side_panel::ASSISTANTS[index]
+                .icon
+                .replace("currentColor", &format!("#{ink:06x}"));
+            let Some(stream) =
+                windows::Win32::UI::Shell::SHCreateMemStream(Some(source.as_bytes()))
+            else {
+                return false;
+            };
+            let Ok(doc) = context.CreateSvgDocument(
+                &stream,
+                D2D_SIZE_F {
+                    width: 24.,
+                    height: 24.,
+                },
+            ) else {
+                return false;
+            };
+            entry.insert(doc);
+        }
+        let mut previous = windows_numerics::Matrix3x2::identity();
+        context.GetTransform(&mut previous);
+        let mut local = windows_numerics::Matrix3x2::identity();
+        local.M11 = size / 24.;
+        local.M22 = size / 24.;
+        local.M31 = x - size / 2.;
+        local.M32 = y - size / 2.;
+        context.SetTransform(&(local * previous));
+        context.DrawSvgDocument(&icons[&(index, ink)]);
+        context.SetTransform(&previous);
+        true
+    }
+    pub unsafe fn favicon(&self, bitmap: &ID2D1Bitmap1, area: D2D_RECT_F, opacity: f32) {
+        let scale = self.scale.get();
+        let source = bitmap.GetPixelSize();
+        let width = source.width as f32 / scale;
+        let height = source.height as f32 / scale;
+        let ratio = 1.0_f32
+            .min((area.right - area.left) / width)
+            .min((area.bottom - area.top) / height);
+        let cx = (area.left + area.right) * 0.5;
+        let cy = (area.top + area.bottom) * 0.5;
+        let dest = snapped(
+            rect(
+                cx - width * ratio * 0.5,
+                cy - height * ratio * 0.5,
+                cx + width * ratio * 0.5,
+                cy + height * ratio * 0.5,
+            ),
+            scale,
+        );
+        self.context.DrawBitmap(
+            bitmap,
+            Some(&dest),
+            opacity,
+            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            None,
             None,
         );
     }
@@ -385,6 +528,16 @@ impl Graphics {
             None,
         );
     }
+    pub(crate) unsafe fn reading_fill(&self, r: D2D_RECT_F, radius: f32, ink: u32, percent: u8) {
+        let edge = r.left + (r.right - r.left) * f32::from(percent) / 100.;
+        self.context.PushAxisAlignedClip(
+            &rect(r.left, r.top, edge, r.bottom),
+            D2D1_ANTIALIAS_MODE_ALIASED,
+        );
+        self.panel(r, radius, ink, 0.10);
+        self.context.PopAxisAlignedClip();
+    }
+
     pub unsafe fn panel(&self, r: D2D_RECT_F, radius: f32, rgb: u32, alpha: f32) {
         self.brush.SetColor(&color(rgb, alpha));
         self.context.FillRoundedRectangle(
@@ -646,6 +799,78 @@ impl Graphics {
             self.context.PopAxisAlignedClip();
         }
     }
+    /// Preserve the two ends of a resting address at DirectWrite cluster boundaries.
+    unsafe fn fit_address(&self, address: &str, width: f32) -> Result<String> {
+        let units: Vec<_> = address.encode_utf16().collect();
+        let layout = self.write.CreateTextLayout(
+            &units,
+            &self.format(12., Alignment::Leading)?,
+            width.max(1.),
+            28.,
+        )?;
+        layout.SetTrimming(&DWRITE_TRIMMING::default(), None)?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        layout.GetMetrics(&mut metrics)?;
+        if metrics.widthIncludingTrailingWhitespace <= width {
+            return Ok(address.to_owned());
+        }
+        let mut remaining = width - self.label_width("…", 12.);
+        if remaining < 0. {
+            return Ok(String::new());
+        }
+        let mut clusters = vec![DWRITE_CLUSTER_METRICS::default(); units.len()];
+        let mut count = 0;
+        layout.GetClusterMetrics(Some(&mut clusters), &mut count)?;
+        let mut clusters = clusters[..count as usize].iter();
+        let (mut prefix, mut suffix) = (0, units.len());
+        let (mut left_width, mut right_width) = (0., 0.);
+        while clusters.len() > 0 {
+            let left = left_width <= right_width;
+            let cluster = if left {
+                clusters.next()
+            } else {
+                clusters.next_back()
+            }
+            .unwrap();
+            if cluster.width > remaining {
+                break;
+            }
+            remaining -= cluster.width;
+            if left {
+                prefix += usize::from(cluster.length);
+                left_width += cluster.width;
+            } else {
+                suffix -= usize::from(cluster.length);
+                right_width += cluster.width;
+            }
+        }
+        Ok(format!(
+            "{}…{}",
+            String::from_utf16_lossy(&units[..prefix]),
+            String::from_utf16_lossy(&units[suffix..])
+        ))
+    }
+
+    pub(crate) unsafe fn address_text(&self, address: &str, area: D2D_RECT_F, ink: u32) {
+        let width = area.right - area.left;
+        if width <= 0. {
+            return;
+        }
+        let mut cache = self.address_label.borrow_mut();
+        if !cache
+            .as_ref()
+            .is_some_and(|(previous, room, _)| previous == address && *room == width)
+        {
+            let label = self
+                .fit_address(address, width)
+                .unwrap_or_else(|_| address.to_owned());
+            *cache = Some((address.to_owned(), width, label));
+        }
+        if let Some((_, _, label)) = cache.as_ref() {
+            self.text(label, area, 12., ink);
+        }
+    }
+
     pub unsafe fn text(&self, text: &str, r: D2D_RECT_F, size: f32, rgb: u32) {
         self.aligned_text(text, r, size, rgb, Alignment::Leading);
     }

@@ -11,6 +11,7 @@ pub struct Input {
     pub back: Cell<bool>,
     pub disable_middle: Cell<bool>,
     pub hide_status: Cell<bool>,
+    pub disable_commands: Cell<bool>,
 }
 impl Input {
     unsafe fn apply(&self, web: &ICoreWebView2) -> Result<()> {
@@ -110,7 +111,7 @@ impl Item {
             Self::Backspace => Value::Toggle(app.preferences.input.back.get()),
             Self::MiddleScroll => Value::Toggle(!app.preferences.input.disable_middle.get()),
             Self::LinkStatus => Value::Toggle(!app.preferences.input.hide_status.get()),
-            Self::Commands => Value::Text("Browse…".into()),
+            Self::Commands => Value::Toggle(!app.preferences.input.disable_commands.get()),
             Self::SiteStyle => Value::Text("Manage CSS…".into()),
             Self::Groups => Value::Text("Manage…".into()),
             Self::Inspector | Self::Notes => Value::Text("Open →".into()),
@@ -166,8 +167,10 @@ impl Item {
             Self::LinkStatus => &prefs.hide_status,
             Self::Inspector => {
                 app.action(Action::Settings)?;
-                if let Some(web) = app.current().and_then(|t| t.web.as_ref()) {
-                    web.OpenDevToolsWindow()?;
+                if let Some(tab) = app.current() {
+                    if let Some(web) = &tab.web {
+                        crate::page_activity::open_inspector(tab.id, web)?;
+                    }
                 }
                 return Ok(());
             }
@@ -175,8 +178,8 @@ impl Item {
             Self::SiteStyle => return app.manage_site_style(x, y),
             Self::Groups => return app.group_menu(app.active, x, y),
             Self::Commands => {
-                app.action(Action::Settings)?;
-                app.address_command(">")?;
+                prefs.disable_commands.set(!prefs.disable_commands.get());
+                app.invalidate();
                 return Ok(());
             }
         };

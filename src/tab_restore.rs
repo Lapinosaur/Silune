@@ -1,22 +1,31 @@
 use crate::*;
 use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
 
-#[derive(Clone, Default)]
+pub(crate) const SCROLL_POSITION: PCWSTR =
+    w!("[location.href,Math.round(scrollX),Math.round(scrollY)]");
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Keepsake {
     pages: Vec<String>,
     index: usize,
-    position: Option<(String, i64, i64)>,
+    pub(super) position: Option<(String, i64, i64)>,
     reopened: bool,
     restore_position: bool,
 }
 
 impl Keepsake {
+    pub(crate) fn resume(&mut self, url: &str) {
+        self.reopened = self.pages.get(self.index).is_some_and(|at| at == url);
+        self.restore_position = true;
+    }
+
     pub(crate) fn reopened_history(&self) -> Option<(Vec<String>, usize)> {
         self.reopened.then(|| (self.pages.clone(), self.index))
     }
 }
 
 pub struct Closed {
+    selected_file: bool,
     at: i64,
     isolated: bool,
     batch: Option<u64>,
@@ -98,6 +107,7 @@ impl App {
             }
         }
         Ok(Some(Closed {
+            selected_file: tab.selected_file(),
             at: closed_window::stamp(),
             isolated: self.spaces.store < 0,
             batch: None,
@@ -263,9 +273,7 @@ impl App {
         Ok(())
     }
     unsafe fn untouched_replacement(&self, id: u64) -> bool {
-        self.current().is_some_and(|t| {
-            t.id == id && t.url == navigation::HOME && !t.pinned && t.group.is_none()
-        }) && (!self.field_open || GetWindowTextLengthW(self.edit) == 0)
+        self.current().is_some_and(|tab| tab.id == id) && self.can_reuse_start_tab()
     }
     unsafe fn restore_one(&mut self, index: usize) -> Result<u64> {
         let record = &self.recently_closed[index];
@@ -294,7 +302,10 @@ impl App {
         }
         let id = self.next_id;
         self.next_id += 1;
-        let mut tab = Tab::new(id, closed.url, self.spaces.profile);
+        let mut tab = self.tab_with_icon(id, closed.url);
+        if closed.selected_file {
+            tab.local_file = Some(tab.url.clone());
+        }
         tab.pin_id = pin;
         tab.pinned = pin.is_some();
         tab.title = closed.title;
@@ -304,10 +315,10 @@ impl App {
             self.spaces.folded.remove(group);
         }
         tab.keepsake = closed.memory;
-        tab.keepsake.reopened = tab.keepsake.pages.get(tab.keepsake.index) == Some(&tab.url);
-        tab.keepsake.restore_position = true;
+        tab.keepsake.resume(&tab.url);
         let index = closed.index.min(self.tabs.len());
         self.tabs.insert(index, tab);
+        self.animate_new_tab(id);
         if let Some((mut pair, ratio)) = closed.split {
             if self.split.is_none() {
                 for member in &mut pair {
@@ -423,6 +434,7 @@ impl App {
                 records.push((id, r));
             }
         }
+        self.animate_closed_tabs(&ids);
         let initial_ids: Vec<_> = self.tabs.iter().map(|t| t.id).collect();
         if blank {
             ids.sort_by_key(|(i, _)| *i != self.active);
@@ -535,7 +547,7 @@ impl App {
         let id = tab.id;
         let hwnd = self.hwnd;
         web.ExecuteScript(
-            w!("[location.href,Math.round(scrollX),Math.round(scrollY)]"),
+            SCROLL_POSITION,
             &ExecuteScriptCompletedHandler::create(Box::new(move |r, data| {
                 if r.is_ok() {
                     emit(hwnd, Event::SavedPosition(id, data));

@@ -1,0 +1,4 @@
+div{position:absolute;pointer-events:auto;touch-action:none}
+        .n,.s{left:6px;right:6px;height:4px}.w,.e{top:6px;bottom:6px;width:4px}
+        .nw,.ne,.sw,.se{width:6px;height:6px}.n,.nw,.ne{top:0}.s,.sw,.se{bottom:0}
+        .w,.nw,.sw{left:0}.e,.ne,.se{right:0}

@@ -6,10 +6,16 @@ interface CaptureBox { x: number; y: number; width: number; height: number }
     dialog.style.cssText = 'position:fixed;z-index:2147483647;inset:0;margin:0;border:0;padding:0;width:100vw;height:100vh;max-width:100vw;max-height:100vh;background:transparent;cursor:crosshair;overflow:hidden';
 
     const mark = document.createElement('div');
-    mark.style.cssText = 'position:fixed;pointer-events:none;border:2px solid #1666da;background:#347cff22;box-sizing:border-box';
+    mark.style.cssText = BROWSER_SELECTION_STYLE + 'border:2px solid Highlight;box-sizing:border-box';
     const hint=document.createElement('div');
-    hint.style.cssText='position:fixed;top:14px;left:50%;transform:translateX(-50%);padding:8px 16px;font:13px system-ui;background:#242424;color:white;border-radius:18px;pointer-events:none';
-    hint.textContent='Click an element or drag an area · Esc to cancel';
+    hint.style.cssText='position:fixed;top:14px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 28px);' + BROWSER_HINT_STYLE;
+    hint.setAttribute('role','note');
+    hint.setAttribute('aria-label','Capture area instructions');
+    const keys = hint.attachShadow({mode:'open'});
+    const css=document.createElement('style');css.textContent=BROWSER_KEYCAP_STYLE + '.silune-keys{pointer-events:auto}';
+    const escape=document.createElement('button');escape.dataset.siluneKeys='Esc';escape.dataset.tip='Cancel capture';
+    keys.append(css,'Click an element or drag an area · ',escape,' to cancel');
+    const handlers = new AbortController();
     dialog.append(mark,hint);
     (document.fullscreenElement || Array.from(document.querySelectorAll('dialog[open]')).at(-1) || document.documentElement).append(dialog);
     let start: {x: number; y: number} | undefined;
@@ -26,10 +32,11 @@ interface CaptureBox { x: number; y: number; width: number; height: number }
             return {left:Math.min(x,start.x),top:Math.min(y,start.y),right:Math.max(x,start.x),bottom:Math.max(y,start.y)};
         return below(x,y);
     };
-    const done = (value: CaptureBox | null) => {removeEventListener('keydown',cancel,true);dialog.remove();requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(value)));};
+    const done = (value: CaptureBox | null) => {handlers.abort();removeEventListener('keydown',cancel,true);dialog.remove();requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(value)));};
     const cancel=(e: KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();done(null);}};
+    BROWSER_KEYCAP_WIDGET(keys,()=>done(null),handlers.signal);
     addEventListener('keydown',cancel,true);
-    dialog.addEventListener('pointerdown',e=>{if(e.button===0){start={x:e.clientX,y:e.clientY};dialog.setPointerCapture(e.pointerId);}});
+    dialog.addEventListener('pointerdown',e=>{if(e.target!==hint && e.button===0){start={x:e.clientX,y:e.clientY};dialog.setPointerCapture(e.pointerId);}});
     dialog.addEventListener('pointermove',e=>{
         rect=bounds(e);if(!rect)return;
         Object.assign(mark.style,{left:rect.left+'px',top:rect.top+'px',width:rect.right-rect.left+'px',height:rect.bottom-rect.top+'px'});

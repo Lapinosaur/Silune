@@ -1,5 +1,10 @@
 #include "silune-version.h"
 
+101 ICON "silune.ico"
+102 ICON "update.ico"
+103 CURSOR "grab.cur"
+104 CURSOR "grabbing.cur"
+
 1 VERSIONINFO
 FILEVERSION SILUNE_VERSION
 PRODUCTVERSION SILUNE_VERSION

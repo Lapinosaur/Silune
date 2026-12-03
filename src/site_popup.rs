@@ -262,6 +262,7 @@ impl App {
             Some(instance),
             None,
         )?;
+        native_bubbles::attach(hwnd, native_bubbles::Role::Frame);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, self.hwnd.0 as isize);
         let id = self.next_id;
         self.next_id += 1;

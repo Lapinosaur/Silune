@@ -26,6 +26,7 @@ impl Offer {
             None,
             None,
         )?;
+        native_buttons::attach(button, false);
         Ok(Self {
             button,
             target: RefCell::default(),

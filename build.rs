@@ -63,6 +63,8 @@ fn main() {
         .arg("/nologo")
         .arg("/i")
         .arg(&out_dir)
+        .arg("/i")
+        .arg(source.join("assets/windows"))
         .arg("/fo")
         .arg(&output)
         .arg(&resource)
@@ -74,4 +76,8 @@ fn main() {
     );
     println!("cargo:rustc-link-arg-bins={}", output.display());
     println!("cargo:rerun-if-changed={}", resource.display());
+    println!("cargo:rerun-if-changed=assets/windows/silune.ico");
+    println!("cargo:rerun-if-changed=assets/windows/update.ico");
+    println!("cargo:rerun-if-changed=assets/windows/grab.cur");
+    println!("cargo:rerun-if-changed=assets/windows/grabbing.cur");
 }

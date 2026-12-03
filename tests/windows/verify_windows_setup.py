@@ -48,7 +48,7 @@ def main(exe):
                     for page in ctx.pages:
                         if page.title()=="Welcome to Silune":return page
                 page=wait(find_welcome,"welcome document")
-                for heading in ["Bring your bookmarks","Where should tabs go?","Open links in Aeris","Stay in touch"]:
+                for heading in ["Bring your bookmarks","Where should tabs go?","Open links in Silune","Ready to browse"]:
                     page.get_by_role("button",name="Continue").press("Enter")
                     page.get_by_role("heading",name=heading).wait_for()
                 page.get_by_role("button",name="Finish").press("Enter")

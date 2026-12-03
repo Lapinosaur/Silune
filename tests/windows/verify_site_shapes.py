@@ -9,6 +9,13 @@ with sync_playwright() as pw:
     page.set_content('<input id="field"><div contenteditable id="edit"></div><button id="surface">Page</button><div id="card" style="width:120px;height:80px">Target</div>')
     undo=(src/'shape-undo.js').read_text('utf8').replace('AVAILABLE','true')
     picker=(src/'pick-element.js').read_text('utf8').replace('ALLOW_SHAPES','true').replace('CAN_UNDO','true')
+    picker=picker.replace('BROWSER_SELECTION_STYLE',json.dumps((root/'src/design_system/element-selection.css').read_text('utf8')))
+    picker=picker.replace('BROWSER_HINT_STYLE',json.dumps((root/'src/design_system/page-hint.css').read_text('utf8')))
+    styles = root / 'src/design_system'
+    widget = (src/'keycaps.js').read_text('utf8').strip().rstrip(';')
+    tooltip = (src/'tooltip.js').read_text('utf8').strip().rstrip(';')
+    picker = picker.replace('BROWSER_KEYCAP_WIDGET', widget.replace('BROWSER_TOOLTIP_WIDGET', tooltip))
+    picker = picker.replace('BROWSER_KEYCAP_STYLE', json.dumps((styles/'keycaps.css').read_text('utf8') + (styles/'tooltip.css').read_text('utf8')))
     def arm(script):
         page.evaluate('script => { window.undoResult = undefined; Promise.resolve(eval(script)).then(v => window.undoResult=v); }',script)
     for script in (undo,picker):

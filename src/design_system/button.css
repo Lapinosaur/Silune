@@ -1,0 +1,69 @@
+/* Shared by Silune's own pages and the isolated Reading Mode toolbar. */
+[data-icon] {
+    --button-ink: var(--page-ink, light-dark(#26332f, #ecf3f0));
+    --button-line: var(--page-edge, light-dark(#b5c1ba, #59655e));
+    --button-hover: var(--page-hover, light-dark(#dcebe3, #344c40));
+    --button-pressed: var(--page-selected, light-dark(#c7dacd, #476153));
+    --button-accent: var(--page-accent, light-dark(#286347, #a0d7b6));
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .48em;
+    min-height: max(32px, calc(var(--control-block, 8px) * 2 + 14px));
+    padding: .32em var(--control-inline, 10px);
+    border: 1px solid var(--button-line);
+    border-radius: var(--control-radius, 9px);
+    background: var(--page-surface, light-dark(#f6f8f5, #262d29));
+    color: var(--button-ink);
+    font: inherit;
+    line-height: 1.25;
+}
+[data-icon]::before {
+    content: var(--glyph) / "";
+    font: normal 16px/1 "Segoe Fluent Icons", "Segoe MDL2 Assets";
+    flex: none;
+    pointer-events: none;
+}
+[data-icon="pause"] { --glyph: "\e769"; }
+[data-icon="resume"] { --glyph: "\e768"; }
+[data-icon="close"] { --glyph: "\e711"; }
+[data-icon="trash"] { --glyph: "\e74d"; }
+[data-icon="folder"] { --glyph: "\e8da"; }
+[data-icon="next"] { --glyph: "\e72a"; }
+[data-icon="back"] { --glyph: "\e72b"; }
+[data-icon="skip"] { --glyph: "\e893"; }
+[data-icon="check"] { --glyph: "\e73e"; }
+[data-icon="more"] { --glyph: "\e70d"; }
+[data-icon="external"] { --glyph: "\e8a7"; }
+[data-icon="mail"] { --glyph: "\e715"; }
+[data-icon="layout"] { --glyph: "\e8a1"; }
+[data-icon="undo"] { --glyph: "\e7a7"; }
+[data-icon][data-tip] {
+    width: max(32px, calc(var(--control-block, 8px) * 2 + 14px));
+    padding: 0;
+    background: transparent;
+    border-color: transparent;
+}
+@media (hover:hover) {
+    [data-icon]:enabled:hover { background: var(--button-hover); border-color: var(--button-accent); color: var(--button-ink); }
+}
+[data-icon]:enabled:active { background: var(--button-pressed); border-color: var(--button-accent); box-shadow: inset 0 0 0 1px var(--button-accent); }
+[data-icon] { --control-focus: var(--button-accent); }
+[data-icon][data-intent="danger"] { --button-accent: light-dark(#942b2c,#ffa6a6); --button-hover: light-dark(#ffe3df,#533435); --button-pressed: light-dark(#f9d3ce,#674041); }
+@media (forced-colors:active) {
+    [data-icon] { border-color: ButtonText; color: ButtonText; }
+    [data-icon]:enabled:hover, [data-icon]:enabled:active { outline: 2px solid Highlight; }
+    [data-icon]:focus-visible { outline-color: Highlight; }
+    [data-icon]:disabled { color: GrayText; opacity: 1; }
+}
+
+@media (forced-colors: none) {
+    [data-icon][data-intent="danger"] { --button-ink: var(--button-accent); }
+}
+
+[data-icon="settings"] { --glyph: "\e713"; }
+
+[data-icon="save"] { --glyph: "\e792"; }
+
+[data-icon="download"] { --glyph: "\e896"; }

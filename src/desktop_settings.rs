@@ -56,7 +56,7 @@ impl Item {
             Self::Launcher => "Open the address field from any app",
             Self::Key => "Launcher shortcut",
             Self::Small => "Open in a small window",
-            Self::Feedback => "Found something wrong?",
+            Self::Feedback => "Report a problem",
         }
     }
     pub fn value(self, app: &App) -> components::Value {
@@ -71,13 +71,16 @@ impl Item {
             Self::Welcome => Text("Open setup…".into()),
             Self::Provider => Text(MAIL[app.desktop.provider].into()),
             Self::Launcher => Toggle(app.desktop.launcher),
+            Self::Key if !app.desktop.recording && app.desktop.key != launcher_keys::NONE => {
+                Keys(launcher_keys::label(app.desktop.key))
+            }
             Self::Key => Text(if app.desktop.recording {
                 app.desktop.hint.clone()
             } else {
                 launcher_keys::label(app.desktop.key)
             }),
             Self::Small => Toggle(app.desktop.small),
-            Self::Feedback => Text("Draft feedback…".into()),
+            Self::Feedback => Text("Draft a GitHub issue…".into()),
             _ => Text("Choose in Windows…".into()),
         }
     }
@@ -95,29 +98,37 @@ impl Item {
         }
     }
     pub unsafe fn activate(self, app: &mut App, x: f32, y: f32) -> Result<()> {
-        let (key,value)=match self{
-            Self::RefreshRate=>return open_uri(app.hwnd,"ms-settings:display-advanced"),
-            Self::DefaultBrowser | Self::DefaultMail=>{
-                register_associations(self==Self::DefaultMail)?;
-                return open_uri(app.hwnd,"ms-settings:defaultapps?registeredAppUser=AerisBrowser");
+        let (key, value) = match self {
+            Self::RefreshRate => return open_uri(app.hwnd, "ms-settings:display-advanced"),
+            Self::DefaultBrowser | Self::DefaultMail => {
+                register_associations(self == Self::DefaultMail)?;
+                return open_uri(
+                    app.hwnd,
+                    "ms-settings:defaultapps?registeredAppUser=AerisBrowser",
+                );
             }
-            Self::Autocorrect|Self::Predictions=>return open_uri(app.hwnd,"ms-settings:typing"),
-            Self::Version=>return app.action(Action::New(release_notes::PAGE.into())),
-            Self::Welcome=>return app.action(Action::New(welcome::PAGE.into())),
-            Self::Feedback=>return app.open_mail(&format!("mailto:?subject=Silune%20for%20Windows%20feedback%20%28build%20{0}%29&body=%0A%0AApplication%3A%20Silune%20for%20Windows%20x64%2C%20build%20{0}",release_notes::BUILD),false),
-            Self::Provider=>{
-                let Some(i)=app.choose(x,y,MAIL.into_iter(),MAIL[app.desktop.provider])? else{return Ok(())};
-                ("mail_provider",i)
+            Self::Autocorrect | Self::Predictions => {
+                return open_uri(app.hwnd, "ms-settings:typing")
             }
-            Self::Key=>{
-                app.desktop.recording=true;
-                app.desktop.hint="Press a shortcut · Esc cancels".into();
-                let _=SetFocus(Some(app.hwnd));
+            Self::Version => return app.action(Action::New(release_notes::PAGE.into())),
+            Self::Welcome => return app.action(Action::New(welcome::PAGE.into())),
+            Self::Feedback => return app.draft_feedback(false),
+            Self::Provider => {
+                let Some(i) = app.choose(x, y, MAIL.into_iter(), MAIL[app.desktop.provider])?
+                else {
+                    return Ok(());
+                };
+                ("mail_provider", i)
+            }
+            Self::Key => {
+                app.desktop.recording = true;
+                app.desktop.hint = "Press a shortcut · Esc cancels".into();
+                let _ = SetFocus(Some(app.hwnd));
                 app.invalidate();
                 return Ok(());
             }
-            Self::Small=>("launcher_small",usize::from(!app.desktop.small)),
-            Self::Launcher=>("launcher_enabled",usize::from(!app.desktop.launcher)),
+            Self::Small => ("launcher_small", usize::from(!app.desktop.small)),
+            Self::Launcher => ("launcher_enabled", usize::from(!app.desktop.launcher)),
         };
         app.library
             .execute(
@@ -131,6 +142,21 @@ impl Item {
     }
 }
 impl App {
+    pub(crate) unsafe fn draft_feedback(&mut self, by_email: bool) -> Result<()> {
+        let subject = navigation::encode_query("Silune feedback");
+        let body = navigation::encode_query(&format!(
+            "\n\nSilune {} for Windows x64 (build {})",
+            env!("CARGO_PKG_VERSION"),
+            release_notes::BUILD
+        ));
+        if by_email {
+            self.open_mail(&format!("mailto:?subject={subject}&body={body}"), false)
+        } else {
+            self.action(Action::New(format!(
+                "https://github.com/Lapinosaur/Silune/issues/new?title={subject}&body={body}"
+            )))
+        }
+    }
     pub(crate) unsafe fn sync_desktop(&mut self) -> Result<()> {
         let mut stmt = self
             .library

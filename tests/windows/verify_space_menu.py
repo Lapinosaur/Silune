@@ -9,6 +9,8 @@ import sqlite3
 import urllib.request
 from urllib.error import URLError
 import subprocess
+import win32api
+import win32gui
 import sys
 from tempfile import TemporaryDirectory
 
@@ -74,9 +76,39 @@ def run(executable):
                 popup(130)
                 menu(app.pid, hwnd, "Move Left")
                 wait(lambda: order() == [1, 2], "moved left")
+                # A full Space picker must remain on screen and let the keyboard
+                # reveal rows beyond the initial viewport.
+                db.executemany(
+                    "INSERT INTO spaces VALUES(?,1,?,NULL)",
+                    [(i, f"Space {i}") for i in range(3, 83)],
+                )
+                db.commit()
+                popup(102)
+                listing = wait(lambda: next(iter(windows(app.pid, "#32768")), None), "long Space menu")
+                handle = user.SendMessageW(listing, 0x1E1, 0, 0)
+                assert user.GetMenuItemCount(handle) > 80
+                window = win32gui.GetWindowRect(listing)
+                monitor = win32api.GetMonitorInfo(win32api.MonitorFromWindow(listing, 2))["Work"]
+                assert monitor[0] <= window[0] < window[2] <= monitor[2], (window, monitor)
+                assert monitor[1] <= window[1] < window[3] <= monitor[3], (window, monitor)
+
+                point = wintypes.POINT(window[0] + 80, window[1] + 100)
+                def item_at_point():
+                    return user.MenuItemFromPoint(0, handle, point)
+
+                initial = item_at_point()
+                assert 0 <= initial < 10
+                # From an unselected menu, Up wraps to the last enabled command.
+                user.PostMessageW(listing, 0x100, 0x26, 1)
+                wait(lambda: item_at_point() > 60, "keyboard scrolled to final rows")
+                user.PostMessageW(listing, 0x100, 0x28, 1)
+                wait(lambda: item_at_point() == initial, "keyboard scrolled to start")
+                user.PostMessageW(listing, 0x100, 27, 1)
+                wait(lambda: not windows(app.pid, "#32768"), "cancel long menu")
+
             finally:
                 close_window(app)
-        return {"fold_all": True, "unfold_all": True, "disabled_commands": True, "move_space_both_directions": True}
+        return {"fold_all": True, "unfold_all": True, "disabled_commands": True, "long_menu_scroll_and_work_area": True, "move_space_both_directions": True}
 
 
 if __name__ == "__main__":

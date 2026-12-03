@@ -22,7 +22,7 @@ impl Site {
         }
     }
     pub fn offer_label(&self) -> String {
-        format!("Search {}    Tab", self.name)
+        format!("Search {}\tTab", self.name)
     }
     pub fn url(&self, query: &str) -> Option<String> {
         let query = query.trim();

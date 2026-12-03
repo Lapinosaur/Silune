@@ -16,7 +16,6 @@ struct Editor {
     host: String,
     dirty: Cell<bool>,
     fonts: Cell<[HFONT; 2]>,
-    dark: bool,
 }
 
 impl Editor {
@@ -164,21 +163,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 );
                 return LRESULT(0);
             }
-            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_ERASEBKGND => {
-                let dc = HDC(w.0 as _);
-                let bg = COLORREF(if editor.dark { 0x252525 } else { 0xffffff });
-                SetBkColor(dc, bg);
-                SetDCBrushColor(dc, bg);
-                SetTextColor(dc, COLORREF(if editor.dark { 0xf0f0f0 } else { 0x181818 }));
-                let brush = GetStockObject(DC_BRUSH);
-                if msg == WM_ERASEBKGND {
-                    let mut rect = RECT::default();
-                    let _ = GetClientRect(hwnd, &mut rect);
-                    FillRect(dc, &rect, HBRUSH(brush.0));
-                    return LRESULT(1);
-                }
-                return LRESULT(brush.0 as isize);
-            }
             WM_SIZE => {
                 layout(hwnd);
                 return LRESULT(0);
@@ -293,6 +277,7 @@ impl App {
             Some(instance),
             None,
         )?;
+        native_bubbles::attach(hwnd, native_bubbles::Role::Panel);
         let result = (|| -> Result<()> {
             for (id, class, text, style) in [
                 (
@@ -328,6 +313,7 @@ impl App {
                     Some(instance),
                     None,
                 )?;
+                native_buttons::attach(control, false);
                 if id == FIELD {
                     SendMessageW(control, EM_SETLIMITTEXT, Some(WPARAM(256 * 1024)), None);
                 }
@@ -345,7 +331,6 @@ impl App {
             host,
             dirty: Cell::new(false),
             fonts: Cell::new([HFONT::default(); 2]),
-            dark: self.preferences.dark,
         });
         if let Err(e) = state.update_fonts(hwnd) {
             let _ = DestroyWindow(hwnd);

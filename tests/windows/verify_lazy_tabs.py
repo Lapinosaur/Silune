@@ -70,6 +70,7 @@ def run(exe):
                             wait(lambda: all(p in requests for p in ("/batch-a", "/batch-b")), "eager batch")
                         page.locator('[href="/control"]').click(modifiers=["Control"])
                         page.locator('[href="/middle"]').click(button="middle")
+                        assert page.evaluate("document.visibilityState === 'visible'"), "Background clicks hid the source tab"
                         page.locator('[href="/front"]').click(modifiers=["Control", "Shift"])
                         wait(lambda: "/front" in requests, "foreground modified click")
                         deferred = ["/batch-a", "/batch-b", "/control", "/middle"]
@@ -85,6 +86,8 @@ def run(exe):
                     urls = [t["url"] for t in state["tabs"]]
                     assert all(urls.count(url) == 1 for url in batch + [base + path for path in ("/control", "/middle", "/front")]), urls
                     assert urls.index(batch[1]) < urls.index(batch[2])
+                    assert urls.index(base + "/control") < urls.index(base + "/middle")
+                    checks["background_links_keep_source_visible_and_follow_click_order"] = True
                     assert urls[state["active"]] == base + "/front"
                     checks["deferred_batch_and_gestures" if lazy else "eager_batch_and_gestures"] = True
                     checks["ctrl_shift_click_opens_in_front"] = True

@@ -22,6 +22,10 @@ fn property() -> Option<PCWSTR> {
     .map(|name| PCWSTR(name.as_ptr()))
 }
 
+pub(super) unsafe fn is_peer(hwnd: HWND) -> bool {
+    property().is_some_and(|name| !GetPropW(hwnd, name).is_invalid())
+}
+
 pub(super) unsafe fn register(hwnd: HWND) -> Result<()> {
     if let Some(name) = property() {
         SetPropW(hwnd, name, Some(HANDLE(1usize as _)))?;
@@ -33,6 +37,20 @@ pub(super) unsafe fn unregister(hwnd: HWND) {
     if let Some(name) = property() {
         let _ = RemovePropW(hwnd, name);
     }
+}
+
+pub(super) unsafe fn peer_windows(owner: HWND) -> Vec<HWND> {
+    let mut peers = Vec::new();
+    if let Some(name) = property() {
+        let mut after = None;
+        while let Ok(hwnd) = FindWindowExW(None, after, w!("AerisPrototypeWindow"), None) {
+            after = Some(hwnd);
+            if hwnd != owner && !GetPropW(hwnd, name).is_invalid() {
+                peers.push(hwnd);
+            }
+        }
+    }
+    peers
 }
 
 impl App {
@@ -63,16 +81,8 @@ impl App {
     }
 
     pub(super) unsafe fn close_browser_windows(&self) -> Result<()> {
-        if let Some(name) = property().filter(|&n| !GetPropW(self.hwnd, n).is_invalid()) {
-            let mut after = None;
-            let mut peers = Vec::new();
-            while let Ok(hwnd) = FindWindowExW(None, after, w!("AerisPrototypeWindow"), None) {
-                after = Some(hwnd);
-                if hwnd != self.hwnd && !GetPropW(hwnd, name).is_invalid() {
-                    peers.push(hwnd);
-                }
-            }
-            for hwnd in peers {
+        if property().is_some_and(|name| !GetPropW(self.hwnd, name).is_invalid()) {
+            for hwnd in peer_windows(self.hwnd) {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }

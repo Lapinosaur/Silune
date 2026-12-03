@@ -19,9 +19,10 @@ pub enum Setting {
     Workspace(workspace_settings::Item),
     Visual(visual_settings::Item),
     Input(input_settings::Item),
-    Advanced,
+    Encoding(download_encoding::OptionKey),
     DownloadFolder,
     Downloads,
+    ArchivedTabs,
     PrivateWindow,
     Vault,
     VaultAuth,
@@ -53,6 +54,7 @@ pub enum Setting {
     Split,
     Engine,
     SidePanel,
+    DefaultAssistant,
     Find,
     Unpacked,
     Installed,
@@ -66,11 +68,27 @@ pub enum Setting {
     ShowSpaces,
     ShowAppearance,
     ShowThemes,
-    ScrollTest,
     Density,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SettingsGroup {
+    SearchSuggestions,
+    TabClosing,
+    AddressBar,
+    Migration,
+    DeveloperTools,
+    ExtensionAccess,
+    HomeBackground,
+    Credentials,
+    Updates,
+    Playback,
+    Cleanup,
+    Protection,
+    Sleep,
+    Glass,
+    Defaults,
+    Backup,
+    Transfers,
     Buttons,
     NavigationButtons,
     ColumnButtons,
@@ -88,6 +106,19 @@ pub enum SettingsGroup {
     Mouse,
 }
 impl SettingsGroup {
+    pub fn summary(self) -> Option<Setting> {
+        use Setting::*;
+        match self {
+            Self::Transfers => Some(Encoding(download_encoding::OptionKey::Image)),
+            Self::Glass => Some(GlassStyle),
+            Self::Sleep => Some(Workspace(workspace_settings::Item::Sleep)),
+            Self::Protection => Some(Browser(browser_settings::Item::Tracking)),
+            Self::Updates => Some(AppUpdate(package_updates::Control::Schedule)),
+            Self::Credentials => Some(SavePasswords),
+            Self::HomeBackground => Some(Background),
+            _ => None,
+        }
+    }
     pub fn ancestors(self) -> impl Iterator<Item = SettingsGroup> {
         std::iter::successors(Some(self), |g| match g {
             Self::NavigationButtons | Self::ColumnButtons => Some(Self::Buttons),
@@ -97,6 +128,23 @@ impl SettingsGroup {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::SearchSuggestions => "Search suggestions and shortcuts",
+            Self::TabClosing => "Closing and reopening tabs",
+            Self::AddressBar => "Address bar",
+            Self::Migration => "Import or export bookmarks and spaces",
+            Self::DeveloperTools => "Developer tools",
+            Self::Transfers => "Compress downloaded files",
+            Self::Backup => "Backup and sync",
+            Self::Defaults => "Open email links",
+            Self::Glass => "Window glass",
+            Self::Sleep => "Tab inactivity",
+            Self::Protection => "Tracking protection",
+            Self::Cleanup => "Clear browsing data",
+            Self::Playback => "Video playback",
+            Self::Updates => "Software updates",
+            Self::Credentials => "Passwords and autofill",
+            Self::HomeBackground => "Home background",
+            Self::ExtensionAccess => "Extension access",
             Self::Buttons => "Buttons",
             Self::NavigationButtons => "Back, forward and reload",
             Self::ColumnButtons => "Buttons under the column",
@@ -105,17 +153,32 @@ impl SettingsGroup {
             Self::Motion => "Motion",
             Self::BookmarkBar => "Bookmarks bar options",
             Self::TopBar => "Tabs across the top",
-            Self::Column => "The column",
+            Self::Column => "Tab sidebar",
             Self::Switcher => "The Ctrl+Tab switcher",
-            Self::Field => "The Ctrl+T field",
-            Self::SpaceExtras => "More for Spaces",
+            Self::Field => "New tab options",
+            Self::SpaceExtras => "Space navigation",
             Self::PinClicks => "Clicks on pins",
             Self::Capture => "Capture and Hide Elements",
-            Self::Mouse => "Mouse and key habits",
+            Self::Mouse => "Mouse and scrolling",
         }
     }
 }
 impl Page {
+    pub(crate) fn icon(self) -> crate::graphics::Icon {
+        use crate::graphics::Icon;
+        match self {
+            Self::General | Self::Keyboard => Icon::Settings,
+            Self::Appearance => Icon::Sidebar,
+            Self::Themes => Icon::Image,
+            Self::Tabs => Icon::Restore,
+            Self::Browsing | Self::Languages => Icon::Search,
+            Self::Downloads => Icon::Download,
+            Self::Spaces => Icon::Spaces,
+            Self::Passwords | Self::Privacy => Icon::Profile,
+            Self::Extensions => Icon::Puzzle,
+            Self::About | Self::WhatsNew => Icon::History,
+        }
+    }
     pub fn controls(self) -> &'static [Setting] {
         use browser_settings::Item as B;
         use desktop_settings::Item as D;
@@ -124,50 +187,59 @@ impl Page {
         use Setting::*;
         match self {
             Page::General => &[
-                DownloadFolder,
-                PrivateWindow,
-                Workspace(W::ImportSpaces),
-                Workspace(W::ExportSpaces),
-                Workspace(W::ImportHtml),
-                Workspace(W::ExportHtml),
-                Browser(B::ICloudBookmarks),
+                Desktop(D::DefaultBrowser),
+                Engine,
+                DefaultAssistant,
+                Workspace(W::FreshStart),
+                Workspace(W::ConfirmQuit),
+                Group(SettingsGroup::Defaults),
+                Desktop(D::Provider),
+                Desktop(D::DefaultMail),
+            ],
+            Page::Languages => &[
                 LanguagePack,
-                Advanced,
+                Browser(B::Language),
+                Browser(B::Translate),
+                Browser(B::AlwaysTranslate),
+            ],
+            Page::Downloads => &[
+                DownloadFolder,
                 Input(I::AskDownload),
                 Downloads,
+                Group(SettingsGroup::Transfers),
+                Encoding(download_encoding::OptionKey::Video),
+                Encoding(download_encoding::OptionKey::Image),
+                Encoding(download_encoding::OptionKey::Quality),
                 Group(SettingsGroup::DownloadExtras),
                 Shelf(download_shelf::Item::Always),
                 Shelf(download_shelf::Item::Screenshots),
-                Workspace(W::ConfirmQuit),
-                FolderSync,
-                PeerPages,
-                EraseSync,
-                Desktop(D::DefaultBrowser),
-                Desktop(D::Provider),
-                Desktop(D::DefaultMail),
+                Shelf(download_shelf::Item::Folder),
             ],
             Page::Passwords => &[
                 Vault,
                 VaultAuth,
                 ApplePasswords,
+                Group(SettingsGroup::Credentials),
                 SavePasswords,
                 Autofill,
                 Browser(B::Passkeys),
                 Browser(B::ClearPasswords),
             ],
             Page::Appearance => &[
+                Visual(visual_settings::Item::TabLayout),
+                Visual(visual_settings::Item::Cards),
                 Theme,
+                Group(SettingsGroup::Glass),
                 Material,
                 GlassStyle,
                 LiquidTabs,
                 Transparency,
                 Grain,
                 Density,
-                Advanced,
-                Visual(visual_settings::Item::TabLayout),
                 TabSymbols,
                 Visual(visual_settings::Item::SystemTheme),
                 Visual(visual_settings::Item::LoadingLine),
+                Visual(visual_settings::Item::ReadingProgress),
                 Group(SettingsGroup::TopBar),
                 Visual(visual_settings::Item::ToolbarLeft),
                 Visual(visual_settings::Item::Compact),
@@ -177,7 +249,6 @@ impl Page {
                 Visual(visual_settings::Item::FullscreenCard),
                 Visual(visual_settings::Item::DoorsUp),
                 Visual(visual_settings::Item::SidebarButton),
-                Visual(visual_settings::Item::Cards),
                 Visual(visual_settings::Item::Roomy),
                 Visual(visual_settings::Item::AutoHide),
                 Visual(visual_settings::Item::DarkenPages),
@@ -189,6 +260,7 @@ impl Page {
                 Visual(visual_settings::Item::DownloadMotion),
                 Visual(visual_settings::Item::ReduceMotion),
                 Visual(visual_settings::Item::NarrowIcons),
+                Group(SettingsGroup::AddressBar),
                 Visual(visual_settings::Item::AddressShown),
                 Visual(visual_settings::Item::AddressWidth),
                 Visual(visual_settings::Item::AddressPlace),
@@ -210,15 +282,23 @@ impl Page {
                 Visual(visual_settings::Item::Profile),
             ],
             Page::Themes => &[
+                Group(SettingsGroup::HomeBackground),
                 Background,
                 Visual(visual_settings::Item::Solid),
                 Visual(visual_settings::Item::GradientFrom),
                 Visual(visual_settings::Item::GradientTo),
                 Visual(visual_settings::Item::Angle),
                 Visual(visual_settings::Item::Intensity),
-                Visual(visual_settings::Item::RemoveImage),
+                Visual(visual_settings::Item::ChooseImage),
             ],
             Page::Tabs => &[
+                Visual(visual_settings::Item::FirmDetach),
+                Visual(visual_settings::Item::WrapRows),
+                Group(SettingsGroup::Field),
+                Workspace(W::Floating),
+                Workspace(W::RecentPlaces),
+                Workspace(W::FieldCentered),
+                Workspace(W::FindOpen),
                 HomeGrid,
                 HomeTiles,
                 Orientation,
@@ -226,9 +306,17 @@ impl Page {
                 Fold,
                 TabSymbols,
                 Input(I::Groups),
-                Advanced,
+                Workspace(W::InternalTabs),
+                Group(SettingsGroup::Sleep),
+                Workspace(W::Sleep),
+                Workspace(W::Pace),
+                Workspace(W::SleepPressure),
+                Workspace(W::SleepBattery),
+                Workspace(W::SleepExceptions),
+                Workspace(W::DimSleep),
                 Mirror,
                 Workspace(W::NewTabPosition),
+                Group(SettingsGroup::TabClosing),
                 Workspace(W::KeepWindow),
                 Workspace(W::CloseGoesBack),
                 Group(SettingsGroup::Switcher),
@@ -237,10 +325,8 @@ impl Page {
                 Workspace(W::Lazy),
                 Browser(B::SitePopups),
                 Workspace(W::NewAfterLast),
-                Workspace(W::Sleep),
-                Workspace(W::Pace),
-                Workspace(W::DimSleep),
                 Workspace(W::Lifetime),
+                ArchivedTabs,
                 Workspace(W::ShowAddress),
                 Workspace(W::KeepName),
                 Workspace(W::RenameTab),
@@ -256,7 +342,6 @@ impl Page {
                 Space,
                 Profile,
                 SpaceColour,
-                Advanced,
                 Group(SettingsGroup::SpaceExtras),
                 Workspace(W::SpaceNumbers),
                 Workspace(W::SpaceButtons),
@@ -266,61 +351,64 @@ impl Page {
                 Workspace(W::PinNewLinks),
                 Workspace(W::Routes),
                 Workspace(W::EditRoutes),
-                Workspace(W::Floating),
-                Workspace(W::RecentPlaces),
-                Group(SettingsGroup::Field),
-                Workspace(W::FieldCentered),
-                Workspace(W::FindOpen),
-                Workspace(W::FreshStart),
                 Workspace(W::PinRows),
                 Workspace(W::FolderPeek),
                 Workspace(W::PinHome),
                 Workspace(W::NumberBack),
                 Workspace(W::OneWindow),
                 Workspace(W::ArcSetup),
+                Group(SettingsGroup::Migration),
                 Workspace(W::ImportSpaces),
+                Workspace(W::ExportSpaces),
+                Workspace(W::ImportHtml),
+                Workspace(W::ExportHtml),
+                Browser(B::BrowserBookmarks),
+                Browser(B::ICloudBookmarks),
+                Group(SettingsGroup::Backup),
+                FolderSync,
+                PeerPages,
+                EraseSync,
             ],
             Page::Privacy => &[
                 Shield,
+                PrivateWindow,
                 SiteBlocking,
                 SitePermissions,
                 ClearData,
+                Group(SettingsGroup::Protection),
                 Browser(B::Tracking),
                 Browser(B::Notifications),
                 Browser(B::Gpc),
                 Browser(B::HttpsFirst),
                 Browser(B::ClickIds),
-                Advanced,
                 Browser(B::SavedPermissions),
                 Browser(B::ResetPermissions),
+                Group(SettingsGroup::Cleanup),
                 Browser(B::ClearHistory),
                 Browser(B::ClearCookies),
                 Browser(B::ClearCache),
             ],
             Page::Browsing => &[
                 Desktop(D::RefreshRate),
-                Desktop(D::Autocorrect),
-                Desktop(D::Predictions),
                 Split,
-                Engine,
                 SidePanel,
                 Find,
                 Input(I::Commands),
                 Input(I::LinkStatus),
                 External(external_links::Item::Compact),
                 External(external_links::Item::Reuse),
-                Advanced,
+                Group(SettingsGroup::SearchSuggestions),
                 Input(I::ShiftEngine),
                 Browser(B::ReaderTheme),
                 Browser(B::DefaultZoom),
                 Browser(B::SiteShortcuts),
                 Browser(B::EngineSuggest),
                 Browser(B::TopSuggestion),
+                Group(SettingsGroup::Playback),
                 Browser(B::MediaClick),
                 Visual(visual_settings::Item::SystemPlayer),
                 Browser(B::AutoFloat),
                 Browser(B::MeetWindow),
-                Visual(visual_settings::Item::FloatMinimize),
                 Visual(visual_settings::Item::FloatFlick),
                 Browser(B::EscapeTwice),
                 Browser(B::SeparateFullscreen),
@@ -329,9 +417,6 @@ impl Page {
                 Browser(B::CopyOnly),
                 Workspace(W::Shapes),
                 Browser(B::Capture),
-                Browser(B::Language),
-                Browser(B::Translate),
-                Browser(B::AlwaysTranslate),
                 Input(I::SiteStyle),
             ],
             Page::Extensions => &[
@@ -339,6 +424,7 @@ impl Page {
                 OpenStore,
                 Unpacked,
                 Installed,
+                Group(SettingsGroup::ExtensionAccess),
                 SiteAccess,
                 OnClick,
                 SignedPackage,
@@ -346,8 +432,9 @@ impl Page {
                 Browser(B::ExtensionActions),
             ],
             Page::Keyboard => &[
+                Desktop(D::Autocorrect),
+                Desktop(D::Predictions),
                 Predictions,
-                Advanced,
                 Visual(visual_settings::Item::HoldHistory),
                 Group(SettingsGroup::Mouse),
                 Input(I::Backspace),
@@ -376,15 +463,17 @@ impl Page {
             Page::About => &[
                 Desktop(D::Welcome),
                 Desktop(D::Version),
+                Group(SettingsGroup::DeveloperTools),
                 LocalSession(test_session::Mode::Script),
                 LocalSession(test_session::Mode::Agent),
                 LocalDeveloper,
-                ScrollTest,
                 Input(I::Notes),
                 Input(I::Inspector),
                 Desktop(D::Feedback),
                 Subscribe(opt_in::List::News),
                 Subscribe(opt_in::List::Beta),
+                Group(SettingsGroup::Updates),
+                AppUpdate(package_updates::Control::Schedule),
                 AppUpdate(package_updates::Control::Policy),
                 AppUpdate(package_updates::Control::Notice),
                 AppUpdate(package_updates::Control::Check),
@@ -393,11 +482,52 @@ impl Page {
     }
 }
 impl Setting {
-    pub fn display_label(self, app: &App) -> &str {
-        if let Self::ExtensionRow(i) = self {
-            return app.extensions.get(i).map_or("", |e| e.name.as_str());
+    pub(crate) fn icon(self) -> Option<crate::graphics::Icon> {
+        use crate::graphics::Icon;
+        use SettingsGroup::*;
+        Some(match self {
+            Self::Group(Transfers | DownloadExtras) | Self::Encoding(_) | Self::Downloads => {
+                Icon::Download
+            }
+            Self::Group(Backup) | Self::DownloadFolder => Icon::Folder,
+            Self::Group(Updates) | Self::AppUpdate(_) => Icon::Reload,
+            Self::Group(BookmarkBar | PinClicks) => Icon::Bookmark,
+            Self::Group(Glass | Column | ColumnButtons) | Self::Material => Icon::Sidebar,
+            Self::Group(TopBar) | Self::Density => Icon::SingleRow,
+            Self::Group(Sleep | Cleanup) | Self::ArchivedTabs | Self::Predictions => Icon::History,
+            Self::Group(SpaceExtras | Switcher) => Icon::Spaces,
+            Self::Group(Field) | Self::Find => Icon::Search,
+            Self::Group(PeekSplit) => Icon::Restore,
+            Self::Group(Buttons | Mouse | NavigationButtons) => Icon::Settings,
+            Self::Group(ExtensionAccess) => Icon::Puzzle,
+            Self::Theme | Self::Visual(visual_settings::Item::Solid) => Icon::Swatch,
+            Self::Background | Self::Group(HomeBackground) => Icon::Image,
+            Self::Visual(visual_settings::Item::ChooseImage) => Icon::Upload,
+            Self::Visual(
+                visual_settings::Item::GradientFrom | visual_settings::Item::GradientTo,
+            ) => Icon::Swatch,
+            Self::Visual(visual_settings::Item::Angle) => Icon::Angle,
+            Self::Visual(visual_settings::Item::Intensity) => Icon::Intensity,
+            _ => return None,
+        })
+    }
+    pub fn display_label(self, app: &App) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Group(group) if app.expanded_groups.last() == Some(&group) => {
+                let parent = group
+                    .ancestors()
+                    .nth(1)
+                    .map_or(app.settings_page.title(), |g| g.label());
+                format!("Back to {}", app.language.text(parent)).into()
+            }
+            Self::ExtensionRow(i) => app.extensions.get(i).map_or("", |e| e.name.as_str()).into(),
+            Self::AppUpdate(package_updates::Control::Check)
+                if app.update_state.has_portable_channel() =>
+            {
+                app.update_state.about_title().into()
+            }
+            _ => app.language.text(self.label()).into(),
         }
-        app.language.text(self.label())
     }
     pub fn parent(self) -> Option<SettingsGroup> {
         use browser_settings::Item as B;
@@ -405,6 +535,52 @@ impl Setting {
         use workspace_settings::Item as W;
         use Setting::*;
         match self {
+            LocalSession(_) | LocalDeveloper | Input(I::Inspector) => {
+                Some(SettingsGroup::DeveloperTools)
+            }
+            Encoding(_) => Some(SettingsGroup::Transfers),
+            FolderSync | PeerPages | EraseSync => Some(SettingsGroup::Backup),
+            Desktop(desktop_settings::Item::Provider)
+            | Desktop(desktop_settings::Item::DefaultMail) => Some(SettingsGroup::Defaults),
+            Material | GlassStyle | LiquidTabs | Transparency | Grain => Some(SettingsGroup::Glass),
+            Workspace(W::Sleep)
+            | Workspace(W::Pace)
+            | Workspace(W::SleepPressure)
+            | Workspace(W::SleepBattery)
+            | Workspace(W::SleepExceptions)
+            | Workspace(W::DimSleep) => Some(SettingsGroup::Sleep),
+            Browser(B::Tracking)
+            | Browser(B::Notifications)
+            | Browser(B::Gpc)
+            | Browser(B::HttpsFirst)
+            | Browser(B::ClickIds) => Some(SettingsGroup::Protection),
+            Browser(B::ClearHistory) | Browser(B::ClearCookies) | Browser(B::ClearCache) => {
+                Some(SettingsGroup::Cleanup)
+            }
+            Browser(B::MediaClick)
+            | Visual(visual_settings::Item::SystemPlayer)
+            | Browser(B::AutoFloat)
+            | Browser(B::MeetWindow)
+            | Visual(visual_settings::Item::FloatFlick)
+            | Browser(B::VideoKeys) => Some(SettingsGroup::Playback),
+            Workspace(W::ImportSpaces | W::ExportSpaces | W::ImportHtml | W::ExportHtml)
+            | Browser(B::BrowserBookmarks | B::ICloudBookmarks) => Some(SettingsGroup::Migration),
+            AppUpdate(_) => Some(SettingsGroup::Updates),
+            SavePasswords | Autofill | Browser(B::Passkeys) | Browser(B::ClearPasswords) => {
+                Some(SettingsGroup::Credentials)
+            }
+            Background
+            | Visual(visual_settings::Item::Solid)
+            | Visual(visual_settings::Item::GradientFrom)
+            | Visual(visual_settings::Item::GradientTo)
+            | Visual(visual_settings::Item::Angle)
+            | Visual(visual_settings::Item::Intensity)
+            | Visual(visual_settings::Item::ChooseImage) => Some(SettingsGroup::HomeBackground),
+            SiteAccess
+            | OnClick
+            | SignedPackage
+            | Browser(B::ExtensionSites)
+            | Browser(B::ExtensionActions) => Some(SettingsGroup::ExtensionAccess),
             Group(group) => group.ancestors().nth(1),
             Visual(
                 visual_settings::Item::Back
@@ -433,7 +609,25 @@ impl Setting {
             | Visual(visual_settings::Item::DoorsUp)
             | Visual(visual_settings::Item::SidebarButton) => Some(SettingsGroup::Column),
             Workspace(W::BehindFirst) | Workspace(W::SkipPinned) => Some(SettingsGroup::Switcher),
-            Workspace(W::FieldCentered) | Workspace(W::FindOpen) => Some(SettingsGroup::Field),
+            Workspace(W::FieldCentered | W::FindOpen | W::RecentPlaces | W::Floating)
+            | HomeGrid
+            | HomeTiles => Some(SettingsGroup::Field),
+            Workspace(
+                W::KeepWindow
+                | W::CloseGoesBack
+                | W::NewAfterLast
+                | W::UndoClose
+                | W::SwipeClose
+                | W::Lifetime,
+            )
+            | ArchivedTabs => Some(SettingsGroup::TabClosing),
+            Visual(
+                visual_settings::Item::AddressShown
+                | visual_settings::Item::AddressWidth
+                | visual_settings::Item::AddressPlace,
+            ) => Some(SettingsGroup::AddressBar),
+            Browser(B::EngineSuggest | B::TopSuggestion | B::SiteShortcuts)
+            | Input(I::ShiftEngine) => Some(SettingsGroup::SearchSuggestions),
             Workspace(W::SpaceNumbers) | Workspace(W::SpaceButtons) | Workspace(W::AskSpace) => {
                 Some(SettingsGroup::SpaceExtras)
             }
@@ -448,13 +642,12 @@ impl Setting {
     pub fn label(self) -> &'static str {
         match self {
             Self::Visual(v) => v.label(),
-            Self::Advanced => "Advanced",
             Self::Group(g) => g.label(),
             Self::Browser(i) => i.label(),
             Self::Workspace(i) => i.label(),
             Self::Desktop(i) => i.label(),
             Self::Shelf(i) => i.label(),
-            Self::LanguagePack => "Settings language",
+            Self::LanguagePack => "Settings display language",
             Self::FolderSync => "Sync bookmarks, spaces and pins through a folder",
             Self::PeerPages => "Pages from your other devices",
             Self::EraseSync => "Remove Silune data from the shared folder",
@@ -465,8 +658,10 @@ impl Setting {
             Self::LocalDeveloper => "Developer Mode on local sites",
             Self::External(i) => i.label(),
             Self::Input(i) => i.label(),
+            Self::Encoding(key) => key.label(),
             Self::DownloadFolder => "Save to",
             Self::Downloads => "Open downloads",
+            Self::ArchivedTabs => "Archived tabs",
             Self::PrivateWindow => "Private window",
             Self::Vault => "Saved sign-ins",
             Self::VaultAuth => "Require Windows Hello for vault fills",
@@ -488,7 +683,7 @@ impl Setting {
             Self::Fold => "Hide sidebar",
             Self::Mirror => "Same tabs in every window",
             Self::TabSymbols => "Tab symbols",
-            Self::Previews => "Preview pins on hover",
+            Self::Previews => "Preview tabs on hover",
             Self::Space => "Manage spaces",
             Self::Profile => "Profile",
             Self::SpaceColour => "Space colour",
@@ -497,8 +692,9 @@ impl Setting {
             Self::SitePermissions => "Site permissions",
             Self::ClearData => "Clear browsing data",
             Self::Split => "Split current page",
-            Self::Engine => "Search with",
+            Self::Engine => "Default search engine",
             Self::SidePanel => "Website side panel",
+            Self::DefaultAssistant => "Default assistant",
             Self::Find => "Find on page",
             Self::Unpacked => "Load unpacked extension",
             Self::Installed => "Installed extensions",
@@ -512,7 +708,6 @@ impl Setting {
             Self::ShowSpaces => "Glance previews",
             Self::ShowAppearance => "Liquid Glass tab",
             Self::ShowThemes => "Home backgrounds",
-            Self::ScrollTest => "Scroll test",
             Self::Density => "Control spacing",
         }
     }
@@ -520,22 +715,24 @@ impl Setting {
         use components::Value;
         match self {
             Self::Visual(v) => v.value(app),
-            Self::Group(g) => Value::Text(
+            Self::Group(SettingsGroup::HomeBackground)
+                if !app.expanded_groups.contains(&SettingsGroup::HomeBackground) =>
+            {
+                Value::TogglePage(app.preferences.background != 0)
+            }
+            Self::Group(g) => {
                 if app.expanded_groups.contains(&g) {
-                    "Hide ↑"
+                    Value::Text(String::new())
                 } else {
-                    "Show ↓"
+                    let summary = g.summary().map(|s| s.value(app));
+                    let label = match summary {
+                        Some(Value::Text(v) | Value::Preview(v, _)) => v,
+                        Some(Value::Toggle(on)) => if on { "On" } else { "Off" }.into(),
+                        _ => String::new(),
+                    };
+                    Value::Text(format!("{label}  ›"))
                 }
-                .into(),
-            ),
-            Self::Advanced => Value::Text(
-                if app.advanced_settings {
-                    "Hide ↑"
-                } else {
-                    "Show ↓"
-                }
-                .into(),
-            ),
+            }
             Self::Browser(i) => i.value(app),
             Self::Workspace(i) => i.value(app),
             Self::Desktop(i) => i.value(app),
@@ -558,40 +755,66 @@ impl Setting {
             Self::LocalDeveloper => components::Value::Toggle(app.local_dev_enabled()),
             Self::External(i) => i.value(app),
             Self::Input(i) => i.value(app),
+            Self::Encoding(key) => Value::Text(key.display(&app.library)),
             Self::DownloadFolder => Value::ActionDetail {
                 detail: app.download_folder().unwrap_or_else(|_| "Downloads".into()),
                 action: "Change…",
             },
             Self::Downloads => Value::Text(app.download_destination().label().into()),
-            Self::PrivateWindow => Value::Text("Open →".into()),
+            Self::PrivateWindow | Self::ArchivedTabs => Value::Text("Open →".into()),
             Self::Vault => app.vault_summary(),
             Self::VaultAuth => Value::Toggle(app.vault_hello()),
             Self::ApplePasswords => Value::Text("Open app…".into()),
             Self::LocalSession(m) => Value::Toggle(m.enabled(&app.library)),
             Self::SavePasswords => Value::Toggle(app.preferences.save_passwords),
             Self::Autofill => Value::Toggle(app.contact_fill_allowed(app.spaces.profile)),
-            Self::Theme => Value::Text(if app.visual.on(visual_settings::Item::SystemTheme) {
-                "System".into()
-            } else if app.preferences.dark {
-                "Dark".into()
-            } else {
-                "Light".into()
-            }),
+            Self::Theme => Value::Preview(
+                if app.visual.on(visual_settings::Item::SystemTheme) {
+                    "System".into()
+                } else if app.preferences.dark {
+                    "Dark".into()
+                } else {
+                    "Light".into()
+                },
+                option_preview::Sample::Colour(home::plain_colour(app.preferences.dark)),
+            ),
             Self::Material => Value::Toggle(app.preferences.material != 2),
             Self::GlassStyle => Value::Text(app.preferences.glass_style.label().into()),
             Self::LiquidTabs => Value::Toggle(!app.preferences.plain_tabs),
-            Self::Transparency => Value::Text(format!("{}%", app.preferences.glass_clear * 25)),
-            Self::Grain => Value::Text(format!("{}%", app.preferences.glass_grain)),
+            Self::Transparency => Value::Preview(
+                format!("{}%", app.preferences.glass_clear * 25),
+                option_preview::Sample::Glass {
+                    clear: app.preferences.glass_clear as f32 / 4.,
+                    grain: app.preferences.glass_grain,
+                    dark: app.preferences.dark,
+                },
+            ),
+            Self::Grain => Value::Preview(
+                format!("{}%", app.preferences.glass_grain),
+                option_preview::Sample::Glass {
+                    clear: app.preferences.glass_clear as f32 / 4.,
+                    grain: app.preferences.glass_grain,
+                    dark: app.preferences.dark,
+                },
+            ),
             Self::Background => {
-                Value::Text(home::BACKGROUNDS[app.preferences.background].name.into())
+                let index = app.preferences.background;
+                let label = home::BACKGROUNDS[index].name.to_owned();
+                match app.background_sample(index) {
+                    Some(sample) => Value::Preview(label, sample),
+                    None => Value::Text(label),
+                }
             }
             Self::HomeGrid => Value::Toggle(app.show_home_grid),
             Self::HomeTiles => Value::Toggle(app.show_home_tiles),
-            Self::Orientation => Value::Text(if app.preferences.horizontal {
-                "Across the top".into()
-            } else {
-                "Down the side".into()
-            }),
+            Self::Orientation => Value::Preview(
+                if app.preferences.horizontal {
+                    "Across the top".into()
+                } else {
+                    "Down the side".into()
+                },
+                option_preview::Sample::Tabs(app.tab_layout_index()),
+            ),
             Self::Pin => Value::Toggle(app.current().is_some_and(|t| t.pinned)),
             Self::Fold => Value::Toggle(app.preferences.collapsed),
             Self::Mirror => Value::Toggle(app.share_tabs),
@@ -608,16 +831,7 @@ impl Setting {
             Self::Profile => Value::Text(app.spaces.profile_name.clone()),
             Self::SpaceColour => Value::Text(spaces::look_name(app.spaces.colour).into()),
             Self::Shield => Value::Toggle(app.shield.get()),
-            Self::SiteBlocking => Value::Text(app.current_site_rule().map_or_else(
-                || "Open a website".into(),
-                |rule| {
-                    if app.shield_exceptions.borrow().contains(&rule) {
-                        "Off".into()
-                    } else {
-                        "On".into()
-                    }
-                },
-            )),
+            Self::SiteBlocking => Value::Text(app.protection_summary().into()),
             Self::SitePermissions => Value::Text(if app.current_site_rule().is_some() {
                 "Manage…".into()
             } else {
@@ -636,8 +850,9 @@ impl Setting {
             } else {
                 app.preferences.engine.name.into()
             }),
+            Self::DefaultAssistant => Value::Text(app.assistant_label()),
             Self::SidePanel => Value::Text("Choose…".into()),
-            Self::Find => Value::Text("Ctrl+F".into()),
+            Self::Find => Value::Keys("Ctrl+F".into()),
             Self::Unpacked => Value::Text("Choose folder…".into()),
             Self::Installed => Value::Text(if app.extensions.is_empty() {
                 "No extensions yet".into()
@@ -667,8 +882,10 @@ impl Setting {
             Self::ShowSpaces => Value::Text("Spaces & Pins →".into()),
             Self::ShowAppearance => Value::Text("Appearance →".into()),
             Self::ShowThemes => Value::Text("Themes →".into()),
-            Self::ScrollTest => Value::Text("Open →".into()),
-            Self::Density => Value::Text(app.preferences.density.label().into()),
+            Self::Density => Value::Preview(
+                app.preferences.density.label().into(),
+                option_preview::Sample::Density(app.preferences.density),
+            ),
         }
     }
     pub fn enabled(self, app: &App) -> bool {
@@ -679,7 +896,7 @@ impl Setting {
             Self::Vault | Self::VaultAuth => {
                 app.private_folder.is_none() && app.vault_pending.is_none()
             }
-            Self::HomeGrid | Self::HomeTiles | Self::LocalSession(_) => {
+            Self::ArchivedTabs | Self::HomeGrid | Self::HomeTiles | Self::LocalSession(_) => {
                 app.private_folder.is_none()
             }
             Self::Visual(v) => v.enabled(app),
@@ -718,7 +935,19 @@ impl Setting {
         }
         let action = match self {
             Self::Visual(v) => {
-                v.activate(app)?;
+                v.activate(app, x, y)?;
+                None
+            }
+            Self::Group(SettingsGroup::HomeBackground)
+                if !app.expanded_groups.contains(&SettingsGroup::HomeBackground)
+                    && app.settings_card().switch_hit(x) =>
+            {
+                let next = if app.preferences.background == 0 {
+                    app.preferences.previous_background
+                } else {
+                    0
+                };
+                app.select_home_background(next)?;
                 None
             }
             Self::Group(g) => {
@@ -727,19 +956,45 @@ impl Setting {
                 } else {
                     app.expanded_groups.push(g);
                 }
+                {
+                    app.settings_offset = 0;
+                    app.settings_focus = app
+                        .visible_settings()
+                        .iter()
+                        .position(|s| *s == self)
+                        .map_or(-1, |i| 4000 + i as i32);
+                }
                 app.reveal_setting();
                 app.invalidate();
                 None
             }
-            Self::Advanced => {
-                app.advanced_settings = !app.advanced_settings;
-                app.invalidate();
-                None
-            }
             Self::Browser(i) => return i.activate(app, x, y),
+            Self::Workspace(workspace_settings::Item::InternalTabs) => {
+                let options = workspace_settings::INTERNAL_TAB_CHOICES;
+                let selected = app.workspace.number(workspace_settings::Item::InternalTabs);
+                if let Some(i) = app.choose(x, y, options.into_iter(), options[selected])? {
+                    app.workspace
+                        .set_internal_tabs(&app.library, i)
+                        .map_err(spaces::database_error)?;
+                    app.invalidate();
+                }
+                return Ok(());
+            }
+            Self::Workspace(item @ workspace_settings::Item::Pace) => {
+                let delays = workspace_settings::SLEEP_DELAYS;
+                let order = [3, 4, 1, 0, 5, 2];
+                let current = delays[app.workspace.number(item)].1;
+                if let Some(i) = app.choose(x, y, order.iter().map(|&n| delays[n].1), current)? {
+                    app.workspace
+                        .set_choice(&app.library, item, order[i])
+                        .map_err(spaces::database_error)?;
+                    app.invalidate();
+                }
+                return Ok(());
+            }
             Self::Workspace(i) => return i.activate(app),
             Self::Desktop(i) => return i.activate(app, x, y),
-            Self::Shelf(i) => return i.activate(app),
+            Self::Shelf(i) => return i.activate(app, x, y),
             Self::LanguagePack => return app.choose_interface_language(x, y),
             Self::FolderSync => return app.configure_folder_sync(x, y),
             Self::PeerPages => return app.device_pages(x, y),
@@ -762,6 +1017,7 @@ impl Setting {
                 app.invalidate();
                 None
             }
+            Self::Encoding(key) => return key.choose(app, x, y),
             Self::DownloadFolder => {
                 app.choose_download_folder()?;
                 None
@@ -779,11 +1035,21 @@ impl Setting {
                 None
             }
             Self::Background => {
-                if let Some(index) = app.choose(
+                if let Some(index) = app.choose_artwork(
                     x,
                     y,
-                    home::BACKGROUNDS.iter().map(|b| b.name),
-                    home::BACKGROUNDS[app.preferences.background].name,
+                    home::BACKGROUNDS.iter().enumerate().map(|(index, b)| {
+                        let art = if index == home::IMAGE {
+                            Some(option_preview::MenuArt::Symbol(include_str!(
+                                "../assets/upload.svg"
+                            )))
+                        } else {
+                            app.background_sample(index)
+                                .map(option_preview::MenuArt::Preview)
+                        };
+                        (b.name, art)
+                    }),
+                    app.preferences.background,
                 )? {
                     app.select_home_background(index)?;
                 }
@@ -792,7 +1058,14 @@ impl Setting {
             Self::Previews => {
                 app.preferences.hide_pin_previews = !app.preferences.hide_pin_previews;
                 if app.preferences.hide_pin_previews {
-                    for tab in &mut app.tabs {
+                    app.hide_glance();
+                    for tab in app.tabs.iter_mut().chain(
+                        app.spaces
+                            .parked
+                            .values_mut()
+                            .flat_map(|d| d.tabs.iter_mut()),
+                    ) {
+                        tab.insights = Default::default();
                         tab.picture = None;
                         tab.generation += 1;
                         tab.capturing = false;
@@ -804,10 +1077,6 @@ impl Setting {
             Self::Shield => Some(Action::Shield),
             Self::Split => Some(Action::Split),
             Self::Orientation => Some(Action::Orientation),
-            Self::ScrollTest => {
-                app.settings_open = false;
-                Some(Action::New(navigation::DEMO_URL.into()))
-            }
             Self::HomeGrid | Self::HomeTiles => {
                 let (key, current) = if self == Self::HomeGrid {
                     ("home.grid", app.show_home_grid)
@@ -830,7 +1099,7 @@ impl Setting {
                 None
             }
             Self::SiteBlocking => {
-                app.toggle_site_blocking()?;
+                app.protection_menu(x, y)?;
                 app.invalidate();
                 None
             }
@@ -855,6 +1124,7 @@ impl Setting {
                 app.manage_extensions(x, y)?;
                 None
             }
+            Self::ArchivedTabs => return app.open_archived_tabs(),
             Self::Downloads => return app.choose_download_destination(x, y),
             Self::Autofill => {
                 app.change_form_setting(false)?;
@@ -909,11 +1179,20 @@ impl Setting {
             }
             Self::Transparency => {
                 let levels = ["0%", "25%", "50%", "75%", "100%"];
-                if let Some(i) = app.choose(
+                if let Some(i) = app.choose_samples(
                     x,
                     y,
-                    levels.into_iter(),
-                    levels[app.preferences.glass_clear as usize],
+                    levels.into_iter().enumerate().map(|(i, l)| {
+                        (
+                            l,
+                            Some(option_preview::Sample::Glass {
+                                clear: i as f32 / 4.,
+                                grain: app.preferences.glass_grain,
+                                dark: app.preferences.dark,
+                            }),
+                        )
+                    }),
+                    app.preferences.glass_clear as usize,
                 )? {
                     app.preferences.glass_clear = i as u8;
                     app.invalidate();
@@ -931,11 +1210,20 @@ impl Setting {
             }
             Self::Grain => {
                 let levels = ["0%", "20%", "40%", "60%", "80%", "100%"];
-                if let Some(i) = app.choose(
+                if let Some(i) = app.choose_samples(
                     x,
                     y,
-                    levels.into_iter(),
-                    levels[usize::from(app.preferences.glass_grain / 20)],
+                    levels.into_iter().enumerate().map(|(i, l)| {
+                        (
+                            l,
+                            Some(option_preview::Sample::Glass {
+                                clear: app.preferences.glass_clear as f32 / 4.,
+                                grain: (i * 20) as u8,
+                                dark: app.preferences.dark,
+                            }),
+                        )
+                    }),
+                    usize::from(app.preferences.glass_grain / 20),
                 )? {
                     app.preferences.glass_grain = (i * 20) as u8;
                     app.invalidate();
@@ -970,6 +1258,7 @@ impl Setting {
                 app.space_menu(x, y, true)?;
                 None
             }
+            Self::DefaultAssistant => return app.choose_default_assistant(x, y),
             Self::SidePanel => return app.choose_panel_site(x, y),
             Self::PrivateWindow => Some(Action::NewPrivateWindow),
             Self::SitePermissions => {
@@ -978,7 +1267,7 @@ impl Setting {
             }
             Self::LiquidTabs => {
                 app.preferences.plain_tabs = !app.preferences.plain_tabs;
-                app.glide = None;
+                app.effects.lens.clear();
                 app.invalidate();
                 None
             }
@@ -996,11 +1285,16 @@ impl Setting {
                 None
             }
             Self::Density => {
-                if let Some(i) = app.choose(
+                if let Some(i) = app.choose_samples(
                     x,
                     y,
-                    components::Density::ALL.iter().map(|d| d.label()),
-                    app.preferences.density.label(),
+                    components::Density::ALL
+                        .into_iter()
+                        .map(|d| (d.label(), Some(option_preview::Sample::Density(d)))),
+                    components::Density::ALL
+                        .iter()
+                        .position(|d| *d == app.preferences.density)
+                        .unwrap_or(1),
                 )? {
                     app.preferences.density = components::Density::ALL[i];
                     app.refresh_page_controls()?;
@@ -1013,5 +1307,33 @@ impl Setting {
             app.action(action)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    #[test]
+    fn every_setting_has_a_reachable_family() {
+        for &page in Page::RAIL {
+            let rows = page.controls();
+            for setting in rows {
+                if let Some(group) = setting.parent() {
+                    for ancestor in group.ancestors() {
+                        assert!(
+                            rows.contains(&Setting::Group(ancestor)),
+                            "{}",
+                            setting.label()
+                        );
+                    }
+                }
+                println!(
+                    "CATALOG\t{}\t{}\t{}",
+                    page.title(),
+                    setting.parent().map_or("", |g| g.label()),
+                    setting.label()
+                );
+            }
+        }
     }
 }

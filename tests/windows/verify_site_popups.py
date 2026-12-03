@@ -49,7 +49,7 @@ def run(executable):
             visits.append((self.path, self.headers.get('Cookie'), self.headers.get('Sec-GPC')))
             if self.path == '/opener':
                 html = """<title>Opener fixture</title>
-<button style="position:fixed;inset:0" onclick="this.disabled=true;window.child=window.open('/child','fixture','width=386,height=266')">Open</button>
+<button id="open-site-panel" aria-haspopup="dialog" style="position:fixed;inset:0" onclick="this.disabled=true;window.child=window.open('/child','fixture','width=386,height=266')">Open</button>
 <script>window.messages=[];addEventListener('message',e=>{if(e.origin===location.origin)messages.push(e.data)});
 window.open('/unrequested','blocked','width=400,height=300');</script>"""
             elif self.path == '/child':
@@ -106,8 +106,16 @@ window.open('/unrequested','blocked','width=400,height=300');</script>"""
                     opener.evaluate("""(() => {localStorage.setItem('synthetic','from fixture');document.cookie='synthetic=fixture; SameSite=Lax'})()""")
                     assert not window(desktop, proc.pid, 'AerisSitePopup') and not any(path=='/unrequested' for path,_,_ in visits)
                     main=wait(lambda:window(desktop,proc.pid,'AerisPrototypeWindow'),'isolated browser window')
-                    wait(lambda:click_renderer(main),'clickable WebView')
-                    opener.wait_for_function('document.querySelector("button").disabled')
+                    opener.send("Page.bringToFront",{})
+                    def activate():
+                        if opener.evaluate("document.getElementById('open-site-panel').disabled"):
+                            return True
+                        opener.send('Input.dispatchMouseEvent',dict(type='mousePressed',x=32,y=32,button='left',clickCount=1))
+                        opener.send('Input.dispatchMouseEvent',dict(type='mouseReleased',x=32,y=32,button='left',clickCount=1))
+                        if not opener.evaluate("document.getElementById('open-site-panel').disabled"):
+                            click_renderer(main)
+                        return opener.evaluate("document.getElementById('open-site-panel').disabled")
+                    wait(activate,'trusted activation of the popup button')
                     if label=='disabled':
                         wait(lambda:any(path=='/child' for path,_,_ in visits),'fallback tab')
                         assert not window(desktop, proc.pid, 'AerisSitePopup')

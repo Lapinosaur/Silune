@@ -107,7 +107,20 @@ impl App {
             }
             let (id, url, group) = if let Some(prior) = prior {
                 let Some((mut url, mut group)) = shared.remove(&prior.id) else {
-                    closed.push(tab.id);
+                    if let Some(at) =
+                        crate::twin_idle::archived_at(&tx, prior.id).map_err(db_error)?
+                    {
+                        if !tab.rest.retiring_twin.replace(true) {
+                            tab.rest.retry_peer_check(0);
+                        }
+                        // A peer archived its copy. Keep this document until our own
+                        // idle checks finish, or share it again after a new visit.
+                        if tab.rest.touched() > at || tab.url != prior.url {
+                            updates.push((tab.id, None));
+                        }
+                    } else {
+                        closed.push(tab.id);
+                    }
                     continue;
                 };
                 if tab.url != prior.url {
@@ -174,6 +187,7 @@ impl App {
                 }
                 tab.group.clone_from(&twin.group);
             }
+            tab.rest.retiring_twin.set(false);
             tab.twin = twin;
             if navigate {
                 self.navigate_tab(id)?;

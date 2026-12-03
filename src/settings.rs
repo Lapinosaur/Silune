@@ -2,6 +2,8 @@
 pub enum Page {
     WhatsNew,
     General,
+    Languages,
+    Downloads,
     Appearance,
     Themes,
     Tabs,
@@ -17,23 +19,27 @@ pub enum Page {
 impl Page {
     // The release build of Search excludes the AI add-on.
     pub const RAIL: &'static [Self] = &[
-        Self::WhatsNew,
         Self::General,
         Self::Appearance,
-        Self::Themes,
         Self::Tabs,
         Self::Browsing,
+        Self::Privacy,
+        Self::Downloads,
+        Self::Languages,
         Self::Spaces,
         Self::Passwords,
-        Self::Privacy,
         Self::Extensions,
         Self::Keyboard,
+        Self::Themes,
+        Self::WhatsNew,
         Self::About,
     ];
     pub fn key(self) -> &'static str {
         match self {
             Self::WhatsNew => "whatsNew",
             Self::General => "general",
+            Self::Languages => "languages",
+            Self::Downloads => "downloads",
             Self::Appearance => "appearance",
             Self::Themes => "themes",
             Self::Tabs => "tabs",
@@ -56,7 +62,9 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Self::WhatsNew => "What's New",
-            Self::General => "General",
+            Self::General => "Browser defaults",
+            Self::Languages => "Languages",
+            Self::Downloads => "Downloads",
             Self::Appearance => "Appearance",
             Self::Themes => "Themes",
             Self::Tabs => "Tabs",

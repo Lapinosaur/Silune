@@ -22,7 +22,7 @@ pub struct Popup {
     destination: Destination,
     pub hwnd: HWND,
     pub controller: Option<ICoreWebView2Controller>,
-    anchor: POINT,
+    anchor: menu_appearance::Anchor,
     scale: f32,
 }
 
@@ -100,11 +100,7 @@ impl App {
         let (x, y) = self
             .pinned_extension_anchor(index)
             .unwrap_or_else(|| self.extension_anchor());
-        let mut anchor = POINT {
-            x: (x * self.scale) as i32,
-            y: (y * self.scale) as i32,
-        };
-        ClientToScreen(self.hwnd, &mut anchor).ok()?;
+        let anchor = self.menu_anchor(x, y)?;
         let width = (400. * self.scale) as i32;
         let height = (520. * self.scale) as i32;
         let hwnd = CreateWindowExW(
@@ -112,8 +108,8 @@ impl App {
             class,
             PCWSTR(wide(&extension.name).as_ptr()),
             WS_POPUP | WS_BORDER | WS_CLIPCHILDREN,
-            anchor.x,
-            anchor.y,
+            anchor.point.x,
+            anchor.point.y,
             width,
             height,
             Some(self.hwnd),
@@ -121,6 +117,7 @@ impl App {
             Some(instance),
             None,
         )?;
+        native_bubbles::attach(hwnd, native_bubbles::Role::Frame);
         let id = self.next_id;
         self.next_id += 1;
         let popup = Popup {
@@ -261,18 +258,74 @@ impl Popup {
         web.Navigate(PCWSTR(wide(&manifest).as_ptr()))
     }
 
-    pub unsafe fn navigate(&self, path: &str) -> Result<()> {
+    fn destination_url(&self, path: &str) -> Result<String> {
         let path = path.trim_start_matches('/');
         if path.is_empty() || path.bytes().any(|b| b == b'\\' || b < 32) {
             return Err(Error::new(E_INVALIDARG, "Invalid extension popup path."));
         }
-        let ctrl = self
+        Ok(format!("chrome-extension://{}/{path}", self.extension))
+    }
+    pub unsafe fn navigate(&self, path: &str) -> Result<()> {
+        let url = self.destination_url(path)?;
+        self.controller
+            .as_ref()
+            .ok_or_else(|| Error::from(E_POINTER))?
+            .CoreWebView2()?
+            .Navigate(PCWSTR(wide(&url).as_ptr()))
+    }
+    pub unsafe fn navigate_action(&self, path: &str, owner: Option<String>) -> Result<()> {
+        let Some(owner) =
+            owner.filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+        else {
+            return self.navigate(path);
+        };
+        let url = self.destination_url(path)?;
+        let web = self
             .controller
             .as_ref()
-            .ok_or_else(|| Error::from(E_POINTER))?;
-        ctrl.CoreWebView2()?.Navigate(PCWSTR(
-            wide(&format!("chrome-extension://{}/{path}", self.extension)).as_ptr(),
-        ))
+            .ok_or_else(|| Error::from(E_POINTER))?
+            .CoreWebView2()?;
+        let context = web.clone();
+        // Read only tab URLs that Chromium already exposes to this installed extension.
+        // The owner's URL stays in the native host. A duplicate or redacted match
+        // cannot identify the caller unambiguously and leaves Chromium's behavior intact.
+        let candidates = r#"(async () => {
+            const tabs = await Promise.race([
+                chrome.tabs.query({active: true}),
+                new Promise(resolve => setTimeout(() => resolve([]), 800))
+            ]);
+            return tabs.filter(t => t.url && Number.isInteger(t.windowId)).map(t => [t.url, t.windowId]);
+        })()"#;
+        let query =
+            serde_json::json!({"expression":candidates,"awaitPromise":true,"returnByValue":true});
+        page_capture::command(&web, w!("Runtime.evaluate"), query, move |reply| {
+            let response = reply.unwrap_or_default();
+            let mut matches = response["result"]["value"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|tab| tab[0].as_str() == Some(owner.as_str()))
+                .filter_map(|tab| tab[1].as_i64());
+            let Some(window) = matches
+                .next()
+                .filter(|id| *id >= 0 && matches.next().is_none())
+            else {
+                return context.Navigate(PCWSTR(wide(&url).as_ptr()));
+            };
+            let script = format!(
+                "(()=>{{const POPUP_URL={}; const OWNER_WINDOW={window};{}\n}})()",
+                serde_json::json!(url),
+                include_str!("../target/web/popup-owner.js")
+            );
+            let page = context.clone();
+            let url = url.clone();
+            context.AddScriptToExecuteOnDocumentCreated(
+                PCWSTR(wide(&script).as_ptr()),
+                &webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
+                    Box::new(move |_, _| page.Navigate(PCWSTR(wide(&url).as_ptr()))),
+                ),
+            )
+        })
     }
     pub unsafe fn present(&self, size: [f32; 2]) -> Result<()> {
         let ctrl = self
@@ -284,24 +337,22 @@ impl Popup {
             ..Default::default()
         };
         GetMonitorInfoW(
-            MonitorFromPoint(self.anchor, MONITOR_DEFAULTTONEAREST),
+            MonitorFromPoint(self.anchor.point, MONITOR_DEFAULTTONEAREST),
             &mut info,
         )
         .ok()?;
-        let work = info.rcWork;
-        let width =
-            ((size[0].clamp(80., 800.) * self.scale).ceil() as i32 + 2).min(work.right - work.left);
-        let height =
-            ((size[1].clamp(40., 600.) * self.scale).ceil() as i32 + 2).min(work.bottom - work.top);
-        let x = self.anchor.x.clamp(work.left, work.right - width);
-        let y = self.anchor.y.clamp(work.top, work.bottom - height);
+        let bounds = self.anchor.popup_bounds(
+            info.rcWork,
+            (size[0].clamp(80., 800.) * self.scale).ceil() as i32 + 2,
+            (size[1].clamp(40., 600.) * self.scale).ceil() as i32 + 2,
+        );
         SetWindowPos(
             self.hwnd,
             Some(HWND_TOP),
-            x,
-            y,
-            width,
-            height,
+            bounds.left,
+            bounds.top,
+            bounds.right - bounds.left,
+            bounds.bottom - bounds.top,
             SWP_SHOWWINDOW,
         )?;
         let mut bounds = RECT::default();

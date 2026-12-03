@@ -121,6 +121,7 @@ impl Bar {
             Some(instance),
             None,
         )?;
+        native_bubbles::attach(host, native_bubbles::Role::Panel);
         let mut bar = Self {
             host,
             address: HWND::default(),
@@ -165,6 +166,7 @@ impl Bar {
                 Some(instance),
                 None,
             )?;
+            native_buttons::attach(*slot, false);
             SendMessageW(
                 *slot,
                 WM_SETFONT,
@@ -244,11 +246,14 @@ impl App {
                 }
             }
             Command::Inspector | Command::Reload => {
-                let Some(web) = self.current().and_then(|t| t.web.as_ref()) else {
+                let Some((id, web)) = self
+                    .current()
+                    .and_then(|t| t.web.as_ref().map(|web| (t.id, web)))
+                else {
                     return Ok(());
                 };
                 return if cmd == Command::Inspector {
-                    web.OpenDevToolsWindow()
+                    crate::page_activity::open_inspector(id, web)
                 } else {
                     call(web, w!("Page.reload"), w!("{\"ignoreCache\":true}"))
                 };

@@ -11,45 +11,19 @@ pub(super) struct Picker<'a> {
     pub offers_rule: bool,
 }
 
-#[repr(C, align(4))]
-struct Dialog {
-    header: DLGTEMPLATE,
-    menu: u16,
-    class: u16,
-    title: u16,
-    points: u16,
-    font: [u16; 9],
-}
-
 impl Picker<'_> {
     pub unsafe fn show(&self, owner: HWND) -> Result<Option<(usize, bool)>> {
         if self.rows.is_empty() {
             return Ok(None);
         }
-        let template = Dialog {
-            header: DLGTEMPLATE {
-                style: (WS_POPUP | WS_CAPTION | WS_SYSMENU).0
-                    | (DS_MODALFRAME | DS_SETFONT | DS_CENTER) as u32,
-                cx: 246,
-                cy: self.height() as i16,
-                ..Default::default()
-            },
-            menu: 0,
-            class: 0,
-            title: 0,
-            points: 9,
-            font: [83, 101, 103, 111, 101, 32, 85, 73, 0],
-        };
-        let result = DialogBoxIndirectParamW(
-            None,
-            &template.header,
-            Some(owner),
+        let result = native_dialog::show(
+            owner,
+            true,
+            246,
+            self.height() as i16,
             Some(dialog_proc),
             LPARAM(self as *const _ as isize),
-        );
-        if result < 0 {
-            return Err(Error::from_thread());
-        }
+        )?;
         Ok((result > 0).then(|| (((result - 1) / 2) as usize, (result - 1) % 2 == 1)))
     }
     fn list_height(&self) -> i32 {
@@ -60,38 +34,10 @@ impl Picker<'_> {
     }
     unsafe fn populate(&self, dlg: HWND) -> Result<()> {
         SetWindowTextW(dlg, w!("Open a link"))?;
-        let child =
-            |class: PCWSTR, label: &str, id: i32, flags: u32, mut bounds: RECT| -> Result<HWND> {
-                MapDialogRect(dlg, &mut bounds)?;
-                let ctrl = CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    class,
-                    PCWSTR(wide(label).as_ptr()),
-                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(flags),
-                    bounds.left,
-                    bounds.top,
-                    bounds.right - bounds.left,
-                    bounds.bottom - bounds.top,
-                    Some(dlg),
-                    Some(HMENU(id as usize as _)),
-                    None,
-                    None,
-                )?;
-                let font = SendMessageW(dlg, WM_GETFONT, None, None);
-                SendMessageW(
-                    ctrl,
-                    WM_SETFONT,
-                    Some(WPARAM(font.0 as usize)),
-                    Some(LPARAM(1)),
-                );
-                Ok(ctrl)
-            };
-        let r = |left, top, right, bottom| RECT {
-            left,
-            top,
-            right,
-            bottom,
+        let child = |class, label: &str, id, flags, rect| {
+            native_dialog::child(dlg, class, label, id, flags, rect)
         };
+        let r = native_dialog::bounds;
         child(
             w!("STATIC"),
             self.url,
@@ -199,6 +145,7 @@ unsafe fn choose(dlg: HWND, index: isize) {
 unsafe extern "system" fn dialog_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
     match msg {
         WM_INITDIALOG => {
+            native_bubbles::attach(dlg, native_bubbles::Role::Panel);
             let picker = &*(l.0 as *const Picker<'_>);
             if picker.populate(dlg).is_err() {
                 let _ = EndDialog(dlg, -1);

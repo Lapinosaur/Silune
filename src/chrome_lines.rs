@@ -10,6 +10,44 @@ pub(crate) const MORE: i32 = 9002;
 pub(crate) const FIRST_MARK: i32 = 9100;
 
 impl App {
+    pub(crate) unsafe fn bookmark_page(&mut self, id: u64) -> Result<()> {
+        let Some(tab) = self.pages().find(|t| t.id == id) else {
+            return Ok(());
+        };
+        let (url, title) = if let Some(web) = &tab.web {
+            (
+                browser::take_string(|p| web.Source(p))?,
+                browser::take_string(|p| web.DocumentTitle(p))?,
+            )
+        } else {
+            (tab.url.clone(), tab.title.clone())
+        };
+        if shield::host(&url).is_none() {
+            return Ok(());
+        }
+        let profile = tab.profile;
+        library::save(
+            &self.library,
+            profile,
+            library::BOOK,
+            &url,
+            if title.is_empty() { &url } else { &title },
+        )
+        .map_err(spaces::database_error)?;
+        self.load_chrome_bookmarks()?;
+        let panels: Vec<_> = self
+            .pages()
+            .filter(|tab| tab.profile == profile && tab.url == library::BOOK && tab.web.is_some())
+            .map(|tab| tab.id)
+            .collect();
+        for panel in panels {
+            self.navigate_tab(panel)?;
+        }
+        self.layout();
+        self.invalidate();
+        Ok(())
+    }
+
     pub(crate) fn load_chrome_bookmarks(&mut self) -> Result<()> {
         self.chrome_bookmarks = bookmark_menu::load(&self.library, self.spaces.profile)
             .map_err(spaces::database_error)?;
@@ -28,6 +66,7 @@ impl App {
                 self.visual.on(Item::FoldIcons)
             } else {
                 self.visual.number(Item::TabLayout) == 2
+                    || self.preferences.side_width <= crate::sidebar_resize::RAIL
                     || self.visual.on(Item::NarrowIcons) && self.preferences.side_width < 200.
             }
     }
@@ -70,9 +109,9 @@ impl App {
             if space < 64. {
                 return None;
             }
-            let x = 100.
+            let x = 76.
                 + if self.visual.on(Item::ToolbarLeft) {
-                    self.nav_controls().count() as f32 * 26.
+                    self.navigation_slots() as f32 * 26.
                 } else {
                     0.
                 };
@@ -92,7 +131,7 @@ impl App {
         } else {
             let y = self.base_page_top();
             Some(rect(
-                self.page_edges().0 + 8. + self.nav_controls().count() as f32 * 26.,
+                self.page_edges().0 + 8. + self.navigation_slots() as f32 * 26.,
                 y,
                 self.page_edges().1
                     - if self.visual.on(Item::Extensions) {
@@ -285,7 +324,7 @@ impl App {
         }
         cells
     }
-    fn icon_column_cells(&self) -> Vec<(i32, D2D_RECT_F)> {
+    fn icon_column_cells(&self, preview: bool) -> Vec<(i32, D2D_RECT_F)> {
         if !self.icon_column() {
             return Vec::new();
         }
@@ -295,23 +334,36 @@ impl App {
         } else {
             0.
         };
-        for (n, row) in self
-            .column_rows()
+        let mut rows = self.column_rows();
+        if preview {
+            self.preview_drag_rows(&mut rows);
+        }
+        for (n, row) in rows
             .iter()
             .skip(self.tab_offset)
             .take(self.capacity())
             .enumerate()
         {
-            let y = 82. + 36. * n as f32;
+            let y = self.rail_tabs_top() + 36. * n as f32;
             let id = match row {
                 Row::Tab(i) => 1000 + *i as i32,
                 Row::Group(i) => 5000 + *i as i32,
                 Row::KeepLine => 64,
                 Row::Folder(i) => 20000 + *i as i32,
             };
+            let y = if preview {
+                self.preview_row(*row).map_or(y, |c| c.y)
+            } else {
+                y
+            };
             cells.push((id, rect(x + 10., y, x + 42., y + 32.)));
         }
-        let y = 82. + 36. * cells.len() as f32;
+        let y = self.rail_tabs_top() + 36. * cells.len() as f32;
+        let y = if preview {
+            self.preview_add().map_or(y, |c| c.y)
+        } else {
+            y
+        };
         cells.push((1, rect(x + 10., y, x + 42., y + 32.)));
         cells
     }
@@ -321,7 +373,7 @@ impl App {
             return Some(12000 + index as i32);
         }
         if let Some((id, _)) = self
-            .icon_column_cells()
+            .icon_column_cells(false)
             .into_iter()
             .find(|(_, r)| contains(r))
         {
@@ -371,13 +423,35 @@ impl App {
             }
         }
         self.paint_space_buttons(ink, muted, wash);
-        for (id, r) in self.icon_column_cells() {
+        let mut cells = self.icon_column_cells(true);
+        let add = cells.pop();
+        let drag_clip = self.lifted_tab().is_some() && !cells.is_empty();
+        if drag_clip {
+            let first = cells.first().unwrap().1;
+            let last = cells.last().unwrap().1;
+            g.context.PushAxisAlignedClip(
+                &rect(first.left, first.top, last.right, last.bottom),
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
+            );
+        }
+        if self.tab_drag.is_some() {
+            cells.sort_by_key(|(id, _)| {
+                (1000..2000).contains(id) && self.lifted_row(Row::Tab((*id - 1000) as usize))
+            });
+        }
+        for (id, mut r) in cells {
+            if (1000..2000).contains(&id) {
+                let row = Row::Tab((id - 1000) as usize);
+                if self.tab_in_drag_card(row) {
+                    continue;
+                }
+                let y = self.drag_position(row, r.top);
+                r.bottom += y - r.top;
+                r.top = y;
+            }
             let cy = (r.top + r.bottom) * 0.5;
             let cx = (r.left + r.right) * 0.5;
-            if id == 1 {
-                g.icon(Icon::Add, cx, cy, 14., muted);
-                continue;
-            }
+
             if id == 64 {
                 if self.hover == 64 && self.has_loose_pages() {
                     g.monogram("Clear", r, 9., muted);
@@ -419,16 +493,44 @@ impl App {
             }
             let i = (id - 1000) as usize;
             let tab = &self.tabs[i];
+            let prior = self.tab_paint_transform(tab.id, r);
             if i == self.active || self.hover == id {
                 g.panel(r, 7., wash, 1.);
             }
+            self.paint_drag_surface(Row::Tab(i), r, 7., wash, muted);
+            self.paint_reading_position(tab, r, 7., ink);
             let area = rect(cx - 8., cy - 8., cx + 8., cy + 8.);
             if let Some(number) = self.tab_number(i) {
                 g.monogram(&number, area, 12., ink);
-            } else if let Some(icon) = tab.icon.as_ref().filter(|_| !self.preferences.tab_letters) {
-                g.image_opacity(icon, area, if self.dim_tab(tab) { 0.5 } else { 1. });
+            } else if tab.progress.loading() {
+                g.loading_ring(tab.id, cx, cy, 10., muted, self.chrome_motion());
+            } else if let Some(icon) = tab
+                .icon
+                .for_pixels((area.right - area.left) * self.scale)
+                .filter(|_| !self.preferences.tab_letters)
+            {
+                g.favicon(icon, area, if self.dim_tab(tab) { 0.5 } else { 1. });
             } else {
                 g.monogram(&tab.monogram(), area, 12., ink);
+            }
+            if let Some(prior) = prior {
+                g.context.SetTransform(&prior);
+            }
+        }
+        if drag_clip {
+            g.context.PopAxisAlignedClip();
+        }
+        if let Some((_, r)) = add {
+            let prior = self.tab_paint_transform(tab_motion::DRAFT, r);
+            g.icon(
+                Icon::Add,
+                (r.left + r.right) * 0.5,
+                (r.top + r.bottom) * 0.5,
+                14.,
+                muted,
+            );
+            if let Some(prior) = prior {
+                g.context.SetTransform(&prior);
             }
         }
         for (id, icon, r) in self.page_toolbar_buttons() {
@@ -449,16 +551,18 @@ impl App {
         if let Some(r) = self.address_line() {
             g.panel(r, 9., wash, 0.85);
             if !self.editing_address_line() {
-                let text = self
-                    .current()
-                    .filter(|t| t.url != navigation::HOME)
-                    .map_or("Search or enter address", |t| t.url.as_str());
-                g.text(
-                    text,
-                    rect(r.left + 8., r.top, r.right - 26., r.bottom),
-                    12.,
-                    ink,
-                );
+                let address = self.current().filter(|tab| tab.url != navigation::HOME);
+                let trailing = if self.current_site_rule().is_some() {
+                    32.
+                } else {
+                    10.
+                };
+                let label = rect(r.left + 10., r.top, r.right - trailing, r.bottom);
+                if let Some(tab) = address {
+                    g.address_text(&tab.url, label, muted);
+                } else {
+                    g.text("Search or enter address", label, 12., muted);
+                }
             }
             if !self.editing_address_line() && self.current_site_rule().is_some() {
                 g.icon(
@@ -501,9 +605,9 @@ impl App {
                 if let Some(icon) = self
                     .pages()
                     .find(|t| t.url == url)
-                    .and_then(|t| t.icon.as_ref())
+                    .and_then(|t| t.icon.for_pixels((mark.right - mark.left) * self.scale))
                 {
-                    g.image(icon, mark);
+                    g.favicon(icon, mark, 1.);
                 } else {
                     let label = title
                         .chars()
@@ -548,18 +652,18 @@ impl App {
         )
         .map_err(spaces::database_error)?;
         self.load_chrome_bookmarks()?;
-        Item::BookmarksBar.activate(self)?;
+        Item::BookmarksBar.activate(self, 0., 0.)?;
         let first = self.bookmark_cells().first().copied();
         let mut checks = first
             .is_some_and(|(id, r)| id == FIRST_MARK && self.hit(r.left + 4., r.top + 4.) == id)
             && self.bounds().top > before.top;
-        Item::BookmarksSide.activate(self)?;
+        Item::BookmarksSide.activate(self, 0., 0.)?;
         checks &= self.bounds().top == before.top && self.pins_top() > 52.;
         let wide = self.bookmark_cells()[0].1;
-        Item::BookmarksIcons.activate(self)?;
+        Item::BookmarksIcons.activate(self, 0., 0.)?;
         checks &= self.bookmark_cells()[0].1.right < wide.right;
-        Item::BookmarksSide.activate(self)?;
-        Item::BookmarksHome.activate(self)?;
+        Item::BookmarksSide.activate(self, 0., 0.)?;
+        Item::BookmarksHome.activate(self, 0., 0.)?;
         checks &=
             self.bookmarks_shown() == self.current().is_some_and(|t| t.url == navigation::HOME);
         for item in [
@@ -567,12 +671,12 @@ impl App {
             Item::BookmarksIcons,
             Item::BookmarksBar,
         ] {
-            item.activate(self)?;
+            item.activate(self, 0., 0.)?;
         }
-        Item::AddressShown.activate(self)?;
+        Item::AddressShown.activate(self, 0., 0.)?;
         let side = self.address_line().unwrap();
         checks &= self.hit(side.left + 8., side.top + 5.) == ADDRESS && self.pins_top() == 84.;
-        Item::AddressPlace.activate(self)?;
+        Item::AddressPlace.activate(self, 0., 0.)?;
         let line = self.address_line().unwrap();
         checks &= line.left >= self.left() && self.bounds().top > before.top;
         checks &= self
@@ -597,28 +701,37 @@ impl App {
         self.action(Action::HideEdit)?;
         self.preferences.horizontal = true;
         let small = self.address_line().unwrap();
-        Item::AddressWidth.activate(self)?;
+        Item::AddressWidth.activate(self, 0., 0.)?;
         let medium = self.address_line().unwrap();
         checks &= (medium.right - medium.left) >= (small.right - small.left);
-        Item::AddressWidth.activate(self)?;
-        Item::AddressPlace.activate(self)?;
-        Item::AddressShown.activate(self)?;
+        Item::AddressWidth.activate(self, 0., 0.)?;
+        Item::AddressPlace.activate(self, 0., 0.)?;
+        Item::AddressShown.activate(self, 0., 0.)?;
         self.preferences.horizontal = false;
-        Item::FoldIcons.activate(self)?;
-        self.action(Action::Fold)?;
-        checks &= self.left() == 52.
-            && self
-                .icon_column_cells()
-                .first()
-                .is_some_and(|(id, r)| self.hit(r.left + 4., r.top + 4.) == *id);
-        self.action(Action::Fold)?;
-        Item::FoldIcons.activate(self)?;
-        Item::NarrowIcons.activate(self)?;
+        Item::FoldIcons.activate(self, 0., 0.)?;
+        // This synchronous geometry check samples the settled icon column.
+        // The window-capture fixture measures the spring and eased transitions.
+        let reduce = self.visual.number(Item::ReduceMotion);
+        self.store_visual(&[(Item::ReduceMotion, 1)])?;
+        let folded_geometry = (|| -> Result<bool> {
+            self.action(Action::Fold)?;
+            let matches = self.left() == 52.
+                && self
+                    .icon_column_cells(false)
+                    .first()
+                    .is_some_and(|(id, r)| self.hit(r.left + 4., r.top + 4.) == *id);
+            self.action(Action::Fold)?;
+            Ok(matches)
+        })();
+        self.store_visual(&[(Item::ReduceMotion, reduce)])?;
+        checks &= folded_geometry?;
+        Item::FoldIcons.activate(self, 0., 0.)?;
+        Item::NarrowIcons.activate(self, 0., 0.)?;
         self.preferences.side_width = 199.;
         checks &= self.left() == 52.;
         self.preferences.side_width = 200.;
         checks &= self.left() == 200.;
-        Item::NarrowIcons.activate(self)?;
+        Item::NarrowIcons.activate(self, 0., 0.)?;
         self.preferences.side_width = width;
         self.preferences.horizontal = horizontal;
         self.preferences.collapsed = folded;
@@ -626,15 +739,28 @@ impl App {
         let page = self.settings_page;
         let background = self.preferences.background;
         self.settings_page = Page::Themes;
+        self.preferences.background = 0;
+        self.refresh_home_theme()?;
+        let before_palette = native_bubbles::palette();
         let swatches = self.theme_swatches();
         if let Some((id, r)) = swatches.get(3) {
             checks &= self.hit(r.left + 3., r.top + 3.) == *id;
             self.click(r.left + 3., r.top + 3.)?;
             checks &= self.preferences.background == 3;
+            let after_palette = native_bubbles::palette();
+            let follows = if before_palette.high_contrast {
+                after_palette == before_palette
+            } else {
+                after_palette.background != before_palette.background
+                    && after_palette.accent() != before_palette.accent()
+            };
+            self.smoke_results["theme_chrome_surfaces_pass"] = follows.into();
+            checks &= follows;
         } else {
             checks = false;
         }
         self.preferences.background = background;
+        self.refresh_home_theme()?;
         self.settings_page = page;
         self.settings_open = settings;
         self.library

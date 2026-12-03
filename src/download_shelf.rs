@@ -8,11 +8,44 @@ use windows::Win32::UI::Shell::{
     FOLDERID_Screenshots, SHGetKnownFolderPath, ShellExecuteW, KF_FLAG_DONT_VERIFY,
 };
 
+type DownloadCounts = Rc<RefCell<BTreeMap<u64, usize>>>;
+
+struct TransferActivity {
+    counts: DownloadCounts,
+    tab: u64,
+    active: Cell<bool>,
+}
+
+impl TransferActivity {
+    fn update(&self, running: bool) -> bool {
+        if self.active.replace(running) == running {
+            return false;
+        }
+        let mut counts = self.counts.borrow_mut();
+        if running {
+            *counts.entry(self.tab).or_default() += 1;
+        } else if let Some(count) = counts.get_mut(&self.tab) {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(&self.tab);
+            }
+        }
+        true
+    }
+}
+
+impl Drop for TransferActivity {
+    fn drop(&mut self) {
+        self.update(false);
+    }
+}
+
 pub struct Shelf {
     always: bool,
     watch: bool,
-    active: Rc<Cell<usize>>,
+    active: DownloadCounts,
     folder: Option<PathBuf>,
+    configured_folder: Option<PathBuf>,
     seen: Option<BTreeSet<PathBuf>>,
     recent: Vec<PathBuf>,
     checked: Instant,
@@ -24,6 +57,7 @@ impl Default for Shelf {
             watch: false,
             active: Default::default(),
             folder: None,
+            configured_folder: None,
             seen: None,
             recent: Vec::new(),
             checked: Instant::now(),
@@ -35,12 +69,21 @@ impl Shelf {
         self.recent.iter().filter(|_| self.watch)
     }
     pub(crate) fn has_active_downloads(&self) -> bool {
-        self.active.get() > 0
+        !self.active.borrow().is_empty()
+    }
+    pub(crate) fn tab_is_downloading(&self, id: u64) -> bool {
+        self.active.borrow().contains_key(&id)
     }
     pub fn show_button(&self) -> bool {
-        self.always || self.active.get() > 0
+        self.always || self.has_active_downloads()
     }
-    pub unsafe fn attach(&self, web: &ICoreWebView2, hwnd: HWND, profile: i64) -> Result<()> {
+    pub unsafe fn attach(
+        &self,
+        web: &ICoreWebView2,
+        hwnd: HWND,
+        profile: i64,
+        tab: u64,
+    ) -> Result<()> {
         let active = self.active.clone();
         let mut token = 0;
         web.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
@@ -48,26 +91,21 @@ impl Shelf {
                 let Some(args) = args else { return Ok(()) };
                 let operation = args.DownloadOperation()?;
                 emit(hwnd, Event::TrackDownload(profile, operation.clone()));
-                let counted = Rc::new(Cell::new(false));
-                let count = active.clone();
-                let done = counted.clone();
+                let activity = Rc::new(TransferActivity {
+                    counts: active.clone(),
+                    tab,
+                    active: Cell::new(false),
+                });
+                let observer = activity.clone();
                 operation.add_StateChanged(
                     &StateChangedEventHandler::create(Box::new(move |operation, _| {
                         if let Some(operation) = operation {
                             let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
                             operation.State(&mut state)?;
-                            if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
-                                && done.replace(false)
-                            {
-                                count.set(count.get().saturating_sub(1));
+                            if observer.update(state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS) {
                                 if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
                                     emit(hwnd, Event::DownloadMotion(true));
                                 }
-                                let _ = InvalidateRect(Some(hwnd), None, false);
-                            } else if state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
-                                && !done.replace(true)
-                            {
-                                count.set(count.get() + 1);
                                 let _ = InvalidateRect(Some(hwnd), None, false);
                             }
                         }
@@ -75,9 +113,10 @@ impl Shelf {
                     })),
                     &mut 0,
                 )?;
+                let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                operation.State(&mut state)?;
+                activity.update(state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS);
                 emit(hwnd, Event::DownloadMotion(false));
-                counted.set(true);
-                active.set(active.get() + 1);
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 Ok(())
             })),
@@ -85,8 +124,15 @@ impl Shelf {
         )
     }
     fn scan(&mut self, folder: &Path) {
-        let Ok(entries) = std::fs::read_dir(folder) else {
-            return;
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    self.recent.clear();
+                    self.seen = Some(BTreeSet::new());
+                }
+                return;
+            }
         };
         let mut next = BTreeSet::new();
         let mut added = BTreeMap::new();
@@ -138,24 +184,70 @@ impl Shelf {
 pub enum Item {
     Always,
     Screenshots,
+    Folder,
 }
 impl Item {
     pub fn label(self) -> &'static str {
         match self {
             Self::Always => "Always show the downloads button",
             Self::Screenshots => "Show screenshots in Downloads",
+            Self::Folder => "Screenshot folder",
         }
     }
     pub fn value(self, app: &App) -> components::Value {
-        components::Value::Toggle(match self {
-            Self::Always => app.download_shelf.always,
-            Self::Screenshots => app.download_shelf.watch,
-        })
+        match self {
+            Self::Always => components::Value::Toggle(app.download_shelf.always),
+            Self::Screenshots => components::Value::Toggle(app.download_shelf.watch),
+            Self::Folder => components::Value::Text(
+                app.download_shelf
+                    .configured_folder
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "Windows Screenshots folder".into()),
+            ),
+        }
     }
-    pub unsafe fn activate(self, app: &mut App) -> Result<()> {
+    pub unsafe fn activate(self, app: &mut App, x: f32, y: f32) -> Result<()> {
         let (key, value) = match self {
             Self::Always => ("downloads_always", !app.download_shelf.always),
             Self::Screenshots => ("downloads_screenshots", !app.download_shelf.watch),
+            Self::Folder => {
+                match app.choose(
+                    x,
+                    y,
+                    ["Windows Screenshots folder", "Choose folder…"].into_iter(),
+                    if app.download_shelf.configured_folder.is_none() {
+                        "Windows Screenshots folder"
+                    } else {
+                        ""
+                    },
+                )? {
+                    Some(0) => {
+                        app.library
+                            .execute("DELETE FROM screenshot_folder", [])
+                            .map_err(spaces::database_error)?;
+                    }
+                    Some(1) => {
+                        let Some(path) = app.folder_picker(
+                            w!("Choose a screenshot folder"),
+                            app.download_shelf.folder.as_ref().and_then(|p| p.to_str()),
+                        )?
+                        else {
+                            return Ok(());
+                        };
+                        app.library
+                            .execute(
+                                "INSERT OR REPLACE INTO screenshot_folder(id,path) VALUES(1,?)",
+                                [path],
+                            )
+                            .map_err(spaces::database_error)?;
+                    }
+                    _ => return Ok(()),
+                }
+                app.sync_download_shelf()?;
+                app.invalidate();
+                return Ok(());
+            }
         };
         app.library
             .execute(
@@ -184,7 +276,18 @@ impl App {
         let always = read("downloads_always", true)?;
         let watch = self.private_folder.is_none() && read("downloads_screenshots", false)?;
         self.download_shelf.always = always;
-        if self.download_shelf.watch != watch {
+        let configured: Option<String> = self
+            .library
+            .query_row("SELECT path FROM screenshot_folder WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(spaces::database_error)?;
+        let configured = configured.map(PathBuf::from);
+        if self.download_shelf.watch != watch || self.download_shelf.configured_folder != configured
+        {
+            self.download_shelf.folder.clone_from(&configured);
+            self.download_shelf.configured_folder = configured;
             self.download_shelf.watch = watch;
             self.download_shelf.recent.clear();
             self.download_shelf.seen = None;
@@ -193,19 +296,23 @@ impl App {
         }
         Ok(())
     }
-    pub(crate) unsafe fn show_recent_screenshots(&self) -> Result<bool> {
+    pub(crate) unsafe fn show_recent_screenshots(&mut self) -> Result<bool> {
         let files = &self.download_shelf.recent;
         if !self.download_shelf.watch || files.is_empty() {
             return Ok(false);
         }
-        let names: Vec<_> = std::iter::once("Open Downloads".to_string())
-            .chain(files.iter().map(|p| {
-                p.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            }))
-            .collect();
+        let names: Vec<_> = [
+            "Open Downloads".to_owned(),
+            "Open screenshots in side panel".to_owned(),
+        ]
+        .into_iter()
+        .chain(files.iter().map(|p| {
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        }))
+        .collect();
         let Some(i) = self.choose(
             self.left() + 80.,
             self.height - 60.,
@@ -218,7 +325,13 @@ impl App {
         if i == 0 {
             return Ok(false);
         }
-        let path = &files[i - 1];
+        if i == 1 {
+            self.open_panel(crate::download_panel::PAGE.into())?;
+            self.layout();
+            self.invalidate();
+            return Ok(true);
+        }
+        let path = &files[i - 2];
         if path.is_file() {
             let r = ShellExecuteW(
                 Some(self.hwnd),

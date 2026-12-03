@@ -1,5 +1,6 @@
 """Exercise Windows tab placement, focus, numbered Spaces and quit confirmation."""
 import ctypes
+from verify_link_preview import windows
 from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json
@@ -9,21 +10,32 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Lock, Thread
+from urllib.parse import urlsplit
 import time
 
 user=ctypes.windll.user32
 user.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 visible_page=""
+last_sample = ("", 0.0)
+sample_lock = Lock()
+
 class Page(BaseHTTPRequestHandler):
     def do_GET(self):
-        global visible_page
+        global visible_page, last_sample
         self.send_response(200);self.send_header("Cache-Control","no-store");self.end_headers()
         if self.path.startswith("/seen/"):
-            visible_page=self.path[6:]
+            sample=urlsplit(self.path)
+            name=sample.path[6:]
+            at=int(sample.query)
+            with sample_lock:
+                if at > last_sample[1]:
+                    if last_sample[0] == name:
+                        visible_page=name
+                    last_sample=(name,at)
         else:
             self.wfile.write(b"""<title>Workspace</title><script>
-            setInterval(()=>{if(!document.hidden)fetch('/seen'+location.pathname)},120)
+            setInterval(()=>{if(!document.hidden)fetch('/seen'+location.pathname+'?'+Date.now())},120)
             </script>""")
     def log_message(self,*args):
         pass
@@ -53,7 +65,7 @@ def click(hwnd,x,y):
     user.PostMessageW(hwnd,0x201,1,point)
     user.PostMessageW(hwnd,0x202,0,point)
 
-def modified(hwnd,action,waited,alt=False):
+def modified(hwnd,action,waited,alt=False,release_when=None):
     source=ctypes.windll.kernel32.GetCurrentThreadId()
     owner=user.GetWindowThreadProcessId(hwnd,None)
     assert user.AttachThreadInput(source,owner,True)
@@ -65,6 +77,10 @@ def modified(hwnd,action,waited,alt=False):
         if alt:keys[0x12]=keys[0xa4]=0x80
         assert user.SetKeyboardState(keys)
         action()
+        if release_when:
+            wait(release_when, "tab switcher shown while Ctrl is held")
+            assert user.SetKeyboardState(old)
+            user.PostMessageW(hwnd,0x101,0x11,0xc0000001)
         wait(waited,"modified tab command")
     finally:
         user.SetKeyboardState(old);user.AttachThreadInput(source,owner,False)
@@ -97,10 +113,13 @@ try:
             click(hwnd,73,102);wait(lambda:visible_page=="one","return to first tab")
             click(hwnd,73,164);wait(lambda:visible_page=="three","third tab")
             click(hwnd,210,164);wait(lambda:visible_page=="one","recently used tab restored")
-            modified(hwnd,lambda:user.PostMessageW(hwnd,0x100,ord("Z"),1),lambda:visible_page=="three")
+            modified(hwnd,lambda:user.SendMessageW(hwnd,0x100,ord("Z"),1),lambda:visible_page=="three")
             click(hwnd,210,164);wait(lambda:visible_page=="one","return after undoing the close")
             modified(hwnd,lambda:click(hwnd,28,67),lambda:visible_page=="pin")
-            modified(hwnd,lambda:user.PostMessageW(hwnd,0x100,9,1),lambda:visible_page=="one")
+            host=user.FindWindowExW(hwnd,0,"AerisPageHost",None)
+            assert host and user.IsWindowVisible(host)
+            modified(hwnd,lambda:user.PostMessageW(hwnd,0x100,9,1),lambda:visible_page=="one",
+                     release_when=lambda:not user.IsWindowVisible(host))
             modified(hwnd,lambda:user.PostMessageW(hwnd,0x100,ord('2'),1),lambda:visible_page=="work-two")
             modified(hwnd,lambda:user.PostMessageW(hwnd,0x100,ord('1'),1),lambda:visible_page=="work-one",True)
             modified(hwnd,lambda:user.PostMessageW(hwnd,0x100,0xbc,1),lambda:user.IsWindowVisible(user.GetDlgItem(hwnd,380)))
@@ -150,7 +169,7 @@ try:
                     user.SendMessageW(filename,0xc2,1,str(bundle))
                     assert file_text(filename)==str(bundle)
                 user.PostMessageW(filename,0x100,0x0d,1)
-                wait(lambda:not window(app.pid,"#32770"),"file dialog accepted")
+                wait(lambda:not user.IsWindow(picker),"file dialog accepted")
                 if operation=="export-json":
                     wait(bundle.is_file,"export buffer written")
                     exported=json.loads(bundle.read_text(encoding="utf8"))
@@ -161,6 +180,11 @@ try:
                     assert db.execute("SELECT profile FROM spaces WHERE name='Imported Arc space'").fetchone()==(1,)
                     named=db.execute("SELECT p.id,p.name FROM spaces s JOIN profiles p ON p.id=s.profile WHERE s.name='Imported custom space'").fetchone()
                     assert named and named[0]!=1 and named[1]=="Studio"
+                    # The completed Arc import leaves its optional setup control focused.
+                    user.PostMessageW(hwnd,0x100,13,1)
+                    wait(lambda:db.execute("SELECT count(*) FROM arc_preset").fetchone()[0]==1,"apply from the Arc import offer")
+                    user.PostMessageW(hwnd,0x100,13,1)
+                    wait(lambda:db.execute("SELECT count(*) FROM arc_preset").fetchone()[0]==0,"undo from the same control")
                     assert db.execute("SELECT json_extract(e.attributes,'$.folder') FROM pins p JOIN pin_exchange e ON e.pin=p.id WHERE p.home=?",[base+"arc"]).fetchone()==("folder",)
                 elif operation=="import-json":
                     wait(lambda:db.execute("SELECT count(*) FROM spaces").fetchone()[0]==4,"reimported both spaces")
@@ -168,6 +192,8 @@ try:
                     wait(bundle.is_file,"HTML written")
                     assert "NETSCAPE-Bookmark-file-1" in bundle.read_text(encoding="utf8") and "<H3>Open Tabs</H3>" in bundle.read_text(encoding="utf8")
                 else:
+                    confirmation=wait(lambda:next((h for h in windows(app.pid,"#32770") if user.GetDlgItem(h,6)),None),"bookmark import preview")
+                    user.PostMessageW(confirmation,0x111,6,0)
                     wait(lambda:db.execute("SELECT COUNT(*) FROM bookmark_locations WHERE url LIKE ?",[base+"%"]).fetchone()[0]>=3,"HTML was imported with folder locations")
             request_quit=lambda:user.PostMessageW(hwnd,0x100,ord("Q"),1)
             quit_dialog=lambda:window(app.pid,"#32770")
@@ -239,7 +265,7 @@ try:
             user.PostMessageW(hwnd,0x10,0,0);assert app.wait(timeout=10)==0
             session=json.loads(db.execute("SELECT state FROM session WHERE id=1").fetchone()[0])
             assert session["space"]==2 and [t["url"] for t in session["tabs"]].count(base+"route")==1
-            assert len(session["tabs"])==2  # the destination's empty tab and its incoming link
+            assert [t["url"] for t in session["tabs"]]==[base+"route"]
         finally:
             if app.poll() is None:app.terminate();app.wait()
             db.close()
@@ -285,7 +311,7 @@ try:
         finally:
             if app.poll() is None:app.terminate();app.wait()
             db.close()
-        print(json.dumps({"ctrl_z_reopens_immediately_after_user_close":True,"profile_menu_selects_profile_and_separate_profile_launch":True,"arc_json_native_file_picker_import":True,"installed_arc_sidebar_preselected":True,"arc_custom_profile_name_and_default_routing":True,"workspace_external_route_and_floating_field":True,"spaces_html_and_bookmark_import_native_dialogs":True,"spaces_json_through_native_file_dialogs":True,"workspace_last_empty_tab_honors_keep_window":True,"workspace_close_returns_to_recent_tab":True,"workspace_new_position_and_control_pin":True,
+        print(json.dumps({"arc_import_offers_setup_and_undo":True,"ctrl_z_reopens_immediately_after_user_close":True,"profile_menu_selects_profile_and_separate_profile_launch":True,"arc_json_native_file_picker_import":True,"installed_arc_sidebar_preselected":True,"arc_custom_profile_name_and_default_routing":True,"workspace_external_route_and_floating_field":True,"spaces_html_and_bookmark_import_native_dialogs":True,"spaces_json_through_native_file_dialogs":True,"workspace_last_empty_tab_honors_keep_window":True,"workspace_close_returns_to_recent_tab":True,"workspace_new_position_and_control_pin":True,
                           "workspace_cycle_skips_pins":True,"workspace_number_keys_swap_spaces_and_tabs":True,
                           "workspace_confirm_quit_can_cancel_and_close":True}))
 finally:

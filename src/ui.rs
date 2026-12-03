@@ -3,9 +3,85 @@
 use crate::graphics::Icon;
 use crate::visual_settings::Item as Visual;
 use crate::*;
+use windows::Win32::Graphics::Direct2D::{Common::D2D_RECT_F, D2D1_ANTIALIAS_MODE_ALIASED};
+
+const WINDOW_BUTTONS: [(i32, f32, u32); 3] = [
+    (12, 19., 0xff6058),
+    (10, 39., 0xfebc2e),
+    (11, 59., 0x28c840),
+];
+
+fn window_button_at(x: f32, y: f32) -> Option<i32> {
+    if !(13. ..39.).contains(&y) {
+        return None;
+    }
+    WINDOW_BUTTONS
+        .iter()
+        .find(|(_, center, _)| (center - 10. ..center + 10.).contains(&x))
+        .map(|button| button.0)
+}
 
 impl App {
-    fn settings_action_button(&self) -> components::Button {
+    unsafe fn paint_window_buttons(&self) {
+        let g = &self.graphics;
+        for (id, x, color) in WINDOW_BUTTONS {
+            let (x, y) = if self.stacked_rail() {
+                (26., x)
+            } else {
+                (x, 26.)
+            };
+            let hot = id == self.hover;
+            let pressed = hot && self.pressed == id;
+            if hot {
+                let halo = if self.preferences.dark {
+                    0xffffff
+                } else {
+                    0x181818
+                };
+                g.panel(rect(x - 9., y - 9., x + 9., y + 9.), 9., halo, 0.24);
+            }
+            let radius = if pressed {
+                5.5
+            } else if hot {
+                7.
+            } else {
+                6.
+            };
+            g.panel(
+                rect(x - radius, y - radius, x + radius, y + radius),
+                radius,
+                color,
+                1.,
+            );
+            if hot {
+                let icon = match id {
+                    12 => Icon::Close,
+                    10 => Icon::Minimize,
+                    _ if IsZoomed(self.hwnd).as_bool() => Icon::Restore,
+                    _ => Icon::Maximize,
+                };
+                g.icon(icon, x, y, 11., 0x202121);
+            }
+        }
+    }
+
+    pub(crate) unsafe fn begin_settings_preview(&mut self) {
+        SetCapture(self.hwnd);
+        self.settings_search.previewing = true;
+        self.settings_open = false;
+        self.layout();
+        let _ = SetFocus(Some(self.hwnd));
+        self.invalidate();
+    }
+    fn settings_preview_button(&self) -> components::Button {
+        components::Button::new(
+            self.content_right() - 268.,
+            self.page_top() + 7.,
+            122.,
+            self.preferences.density,
+        )
+    }
+    pub(super) fn settings_action_button(&self) -> components::Button {
         components::Button::new(
             self.content_right() - 141.,
             self.page_top() + 7.,
@@ -14,19 +90,39 @@ impl App {
         )
     }
     pub(crate) fn settings_card(&self) -> components::RowCard {
-        components::RowCard::new(
+        let card = components::RowCard::new(
             self.left() + 225.,
             self.page_top() + 134.,
             self.content_right() - 36.,
             self.preferences.density,
-        )
+        );
+        if self.window_choices() {
+            card.with_window_choices(self.settings_offset)
+        } else if self.settings_page == Page::Themes
+            && self.expanded_groups.last() == Some(&setting_controls::SettingsGroup::HomeBackground)
+            && !self.settings_search.active()
+        {
+            card.with_example_space(self.settings_offset)
+        } else {
+            card
+        }
     }
     pub(crate) fn visible_settings(&self) -> Vec<setting_controls::Setting> {
         let rows = self.settings_page.controls();
+        if let Some(group) = self.expanded_groups.last() {
+            return rows
+                .iter()
+                .copied()
+                .filter(|s| {
+                    *s == setting_controls::Setting::Group(*group) || s.parent() == Some(*group)
+                })
+                .collect();
+        }
         if self.settings_page == Page::Extensions {
             return rows
                 .iter()
                 .copied()
+                .filter(|s| s.parent().is_none())
                 .flat_map(|setting| {
                     let count = if setting == setting_controls::Setting::Installed {
                         self.extensions.len()
@@ -37,14 +133,6 @@ impl App {
                         .chain((0..count).map(setting_controls::Setting::ExtensionRow))
                 })
                 .collect();
-        }
-        if !self.advanced_settings {
-            if let Some(i) = rows
-                .iter()
-                .position(|s| *s == setting_controls::Setting::Advanced)
-            {
-                return rows[..=i].to_vec();
-            }
         }
         rows.iter()
             .copied()
@@ -57,6 +145,20 @@ impl App {
             .collect()
     }
     pub(crate) fn settings_slice(&self) -> std::ops::Range<usize> {
+        if self.window_choices()
+            || (!self.settings_search.active()
+                && self.expanded_groups.last()
+                    == Some(&setting_controls::SettingsGroup::HomeBackground))
+        {
+            let card = self.settings_card();
+            let count = self.visible_settings().len();
+            let start = self.settings_offset.min(count.saturating_sub(1));
+            let capacity = (0..count - start)
+                .take_while(|i| card.row(*i).bottom <= self.height - 14.)
+                .count()
+                .max(1);
+            return start..(start + capacity).min(count);
+        }
         let row = self.settings_card().row(0);
         let capacity = ((self.height - 20. - row.top) / (row.bottom - row.top))
             .floor()
@@ -69,7 +171,9 @@ impl App {
         if (4000..5000).contains(&self.settings_focus) {
             let row = (self.settings_focus - 4000) as usize;
             let slice = self.settings_slice();
-            self.settings_offset = row.min(slice.start.max((row + 1).saturating_sub(slice.len())));
+            self.set_settings_offset(
+                row.min(slice.start.max((row + 1).saturating_sub(slice.len()))),
+            );
         }
     }
     pub(crate) fn control_state(&self, id: i32) -> components::ControlState {
@@ -92,11 +196,12 @@ impl App {
         if page == Page::Extensions {
             self.refresh_extensions()?;
         }
+        self.field_open = false;
+        let _ = ShowWindow(self.edit, SW_HIDE);
         self.settings_search.clear();
         self.expanded_groups.clear();
         self.settings_page = page;
         self.settings_offset = 0;
-        self.advanced_settings = false;
         self.settings_open = true;
         self.settings_focus = -1;
         self.layout();
@@ -108,6 +213,24 @@ impl App {
             return Ok(false);
         }
         let rows = self.visible_settings();
+        if rows.get(self.settings_focus.wrapping_sub(4000) as usize)
+            == Some(&setting_controls::Setting::Visual(
+                visual_settings::Item::Intensity,
+            ))
+        {
+            let v = self.intensity_value();
+            let next = match key {
+                0x25 => Some(v - 1),
+                0x27 => Some(v + 1),
+                0x24 => Some(0),
+                0x23 => Some(100),
+                _ => None,
+            };
+            if let Some(next) = next {
+                self.commit_intensity(next.clamp(0, 100))?;
+                return Ok(true);
+            }
+        }
         let ids = (0..Page::RAIL.len())
             .map(|i| 3000 + i as i32)
             .chain(
@@ -117,7 +240,8 @@ impl App {
                     .map(|(i, _)| 4000 + i as i32),
             )
             .chain(self.theme_swatches().into_iter().map(|(id, _)| id))
-            .chain([25]);
+            .chain((self.content_right() - self.left() > 500.).then_some(9821))
+            .chain([25, 2]);
         match key {
             0x09 | 0x26 | 0x28 => {
                 let controls: Vec<_> = ids.collect();
@@ -139,6 +263,19 @@ impl App {
                     }
                 };
                 self.invalidate();
+            }
+            0x25 | 0x27
+                if self.window_choices() && (4000..=4001).contains(&self.settings_focus) =>
+            {
+                let row = (self.settings_focus - 4000) as usize;
+                let (n, base) = if row == 0 {
+                    (4, settings_choices::FIRST)
+                } else {
+                    (2, settings_choices::FIRST + 4)
+                };
+                let next =
+                    (self.selected_window_choice(row) + if key == 0x25 { n - 1 } else { 1 }) % n;
+                self.apply_window_choice(base + next as i32)?;
             }
             0x25 | 0x27 => {
                 self.settings_focus = if key == 0x25 {
@@ -173,8 +310,10 @@ impl App {
             }
             0x0d | 0x20 => match self.settings_focus {
                 id @ 9300..=9308 => self.select_home_background((id - 9300) as usize)?,
+                2 => self.action(Action::Settings)?,
+                9821 => self.begin_settings_preview(),
                 25 => self.settings_actions(self.content_right() - 100., self.page_top() + 45.)?,
-                id @ 3000..=3011 => {
+                id if (3000..3000 + Page::RAIL.len() as i32).contains(&id) => {
                     self.open_settings_page(Page::RAIL[(id - 3000) as usize])?;
                     self.settings_focus = id;
                 }
@@ -185,8 +324,13 @@ impl App {
                             .settings_card()
                             .row(i.saturating_sub(self.settings_slice().start));
                         let x = if key == 0x20
-                            && matches!(setting, setting_controls::Setting::ExtensionRow(_))
-                        {
+                            && matches!(
+                                setting,
+                                setting_controls::Setting::ExtensionRow(_)
+                                    | setting_controls::Setting::Group(
+                                        setting_controls::SettingsGroup::HomeBackground
+                                    )
+                            ) {
                             r.right - 25.
                         } else {
                             r.left + components::PAD_INLINE
@@ -196,6 +340,11 @@ impl App {
                 }
                 _ => return Ok(false),
             },
+            0x1b if !self.expanded_groups.is_empty() => {
+                if let Some(g) = self.expanded_groups.last().copied() {
+                    setting_controls::Setting::Group(g).activate(self, 0., 0.)?;
+                }
+            }
             0x1b => self.action(Action::Settings)?,
             _ => return Ok(false),
         }
@@ -232,7 +381,9 @@ impl App {
         if self.icon_column() {
             52.
         } else {
-            self.preferences.side_width.clamp(176., 440.)
+            self.preferences
+                .side_width
+                .clamp(crate::sidebar_resize::MIN_EXPANDED, 440.)
         }
     }
     pub(crate) fn pin_columns(&self) -> usize {
@@ -243,81 +394,141 @@ impl App {
     pub(crate) fn foot_width(&self) -> f32 {
         ((self.side_width() - 20.) / self.footer_controls().count() as f32).min(34.)
     }
+    pub(crate) fn navigation_slots(&self) -> usize {
+        self.nav_controls().count() + usize::from(self.shows_update_action())
+    }
     fn nav_width(&self) -> f32 {
-        ((self.extension_button_x() - 80.) / 3.).clamp(18., 30.)
+        ((self.side_width() - 80.) / self.navigation_slots().max(1) as f32).clamp(15., 30.)
     }
     fn horizontal_nav_start(&self) -> f32 {
         if self.visual.on(Visual::ToolbarLeft) {
-            100.
+            76.
         } else {
-            self.strip_buttons_start() - self.nav_controls().count() as f32 * 26.
+            self.strip_buttons_start() - self.navigation_slots() as f32 * 26.
         }
     }
     fn nav_start(&self) -> f32 {
-        (self.extension_button_x() - 3. * self.nav_width() - 2.).min(90.)
+        76.
     }
-    pub(crate) fn on_side_edge(&self, x: f32) -> bool {
+    pub(crate) fn update_action_rect(&self) -> D2D_RECT_F {
+        let index = self.nav_controls().count() as f32;
+        if self.stacked_rail() && !self.page_toolbar() {
+            return self.rail_nav_rect(index);
+        }
+        let (start, width, top) = if self.compact_header() {
+            (76., 26., 12.)
+        } else if self.preferences.horizontal {
+            (
+                self.horizontal_nav_start(),
+                26.,
+                if self.visual.on(Visual::Compact) {
+                    4.
+                } else {
+                    12.
+                },
+            )
+        } else if self.page_toolbar() {
+            (self.page_edges().0 + 4., 26., self.base_page_top())
+        } else if self.expanded_column() {
+            let shift = self.column_paint_shift().unwrap_or(0.);
+            (
+                self.column_origin()
+                    + if self.right_column() { -shift } else { shift }
+                    + self.nav_start(),
+                self.nav_width(),
+                12.,
+            )
+        } else {
+            (76., 26., 12.)
+        };
+        let left = start + width * index;
+        rect(left, top, left + width, top + 28.)
+    }
+    fn standalone_nav(&self) -> bool {
         !self.preferences.horizontal
-            && !self.column_hidden()
+            && !self.stacked_rail()
+            && !self.expanded_column()
+            && !self.page_toolbar()
+            && !self.edge_mode()
+            && !self.settings_open
+            && !self.field_open
+            && !self.workspace.cycle.visible
             && self.fullscreen_tab().is_none()
-            && (self.side_width() - 7. ..self.side_width())
-                .contains(&self.distance_from_column_edge(x))
     }
     pub(crate) fn extension_button_x(&self) -> f32 {
         if self.preferences.horizontal || self.column_hidden() || self.icon_column() {
             self.width - 76.
         } else {
-            (self.side_width() - 37.).min(182.)
+            self.nav_start() + self.navigation_slots() as f32 * self.nav_width() + 2.
         }
     }
     pub(crate) fn left(&self) -> f32 {
         if self.right_column() {
             self.card_gap()
         } else {
-            self.animated_left()
+            self.page_column_width()
         }
     }
     pub(crate) fn page_top(&self) -> f32 {
         self.base_page_top() + self.chrome_page_height()
     }
     pub(crate) fn base_page_top(&self) -> f32 {
-        if self.edge_mode() {
+        if self.edge_mode() || self.stacked_rail() {
             return self.card_gap();
         }
         if self.preferences.horizontal || self.column_hidden() || self.icon_column() {
-            if self.preferences.horizontal && self.visual.on(Visual::Compact) {
-                36.
+            let extra = if self.preferences.horizontal
+                && !self.compact_header()
+                && self.fullscreen_tab().is_none()
+            {
+                self.strip_wrap.extra
             } else {
-                52.
+                0.
+            };
+            if self.preferences.horizontal && self.visual.on(Visual::Compact) {
+                36. + extra
+            } else {
+                52. + extra
             }
         } else {
             self.card_gap()
         }
     }
+    pub(crate) fn page_pixel_edges(&self, client_width: f32) -> (i32, i32) {
+        if self.fullscreen_tab().is_some() {
+            return (0, (client_width * self.scale).round() as i32);
+        }
+        let (left, right) = if self.compact_header() {
+            (6., client_width - 6.)
+        } else {
+            self.page_edges_at(client_width)
+        };
+        ((left * self.scale) as i32, (right * self.scale) as i32)
+    }
     pub(crate) fn bounds(&self) -> RECT {
+        let (left, right) = self.page_pixel_edges(self.width);
+        if self.compact_header() {
+            return RECT {
+                left,
+                top: (48. * self.scale) as i32,
+                right,
+                bottom: ((self.height - 6.) * self.scale) as i32,
+            };
+        }
         if self.fullscreen_tab().is_some() {
             return RECT {
-                left: 0,
+                left,
                 top: 0,
-                right: (self.width * self.scale).round() as i32,
+                right,
                 bottom: (self.height * self.scale).round() as i32,
             };
         }
         RECT {
-            left: (self.page_edges().0 * self.scale) as i32,
+            left,
             top: ((self.page_top() + self.top_line()) * self.scale) as i32,
-            right: (self.page_edges().1 * self.scale) as i32,
+            right,
             bottom: ((self.height - self.card_gap()) * self.scale) as i32,
         }
-    }
-    pub(crate) fn lens_sample(&self) -> (f32, f32) {
-        if !self.liquid_selection() || !self.chrome_motion() {
-            return (0., 0.);
-        }
-        self.glide.map_or((0., 0.), |motion| {
-            let (offset, speed) = motion.sample();
-            (offset, (speed.abs() / 10_000.).min(0.12))
-        })
     }
     pub(crate) fn field_rect(&self) -> windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
         if self.editing_address_line() {
@@ -371,13 +582,22 @@ impl App {
             })
             .collect()
     }
-    pub(crate) unsafe fn layout(&self) {
+    pub(crate) unsafe fn layout_settings_search(&self) {
         self.settings_search.layout(
             self.settings_open,
             self.left() + 46.,
             self.page_top() + 62.,
+            133.,
             self.scale,
+            self.preferences.dark,
         );
+    }
+    pub(crate) unsafe fn layout(&self) {
+        self.layout_viewport(false);
+    }
+    pub(super) unsafe fn layout_viewport(&self, animating_rows: bool) {
+        self.layout_compact_button();
+        self.layout_settings_search();
         let b = self.bounds();
         let width = (b.right - b.left).max(1);
         let height = (b.bottom - b.top).max(1);
@@ -398,6 +618,7 @@ impl App {
             0
         };
         let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+        self.clip_edge_column(region, b);
         let live = self.live_omnibox();
         let field = self.field_rect();
         if live {
@@ -455,29 +676,31 @@ impl App {
                         .current()
                         .is_some_and(|active| pair.contains(&active.id))
             });
-            let visible = i == self.active || pair.is_some_and(|p| p.contains(&t.id));
+            let visible =
+                !self.pinned_start && (i == self.active || pair.is_some_and(|p| p.contains(&t.id)));
             if visible {
                 if let Err(e) = self.wake_tab(t) {
                     emit(self.hwnd, Event::Notice(e.to_string()));
                 }
+                t.rest.last_viewed.set(Some(t.rest.touched()));
+            }
+            // Background controllers get their current bounds upon selection. A
+            // header animation only needs to resize the visible views.
+            if animating_rows && !visible {
+                continue;
             }
             if let Some(c) = &t.controller {
-                let mut bounds = RECT {
-                    left: 0,
+                let (left, right) = resize_snap::pane_edges(width, self.split_ratio, pair, t.id);
+                let bounds = RECT {
+                    left,
                     top: 0,
-                    right: width,
+                    right,
                     bottom: height,
                 };
-                if let Some([left, right]) = pair {
-                    if t.id == left {
-                        bounds.right = (width as f32 * self.split_ratio) as i32 - 3;
-                    }
-                    if t.id == right {
-                        bounds.left = (width as f32 * self.split_ratio) as i32 + 3;
-                    }
-                }
                 let _ = c.SetBounds(bounds);
-                let _ = c.SetIsVisible(visible);
+                if !animating_rows {
+                    let _ = c.SetIsVisible(visible);
+                }
             }
         }
         if let Some(p) = &self.find {
@@ -509,8 +732,10 @@ impl App {
         );
         self.site_search.layout(self);
         self.show_suggestions();
+        self.update_button.layout(self);
+        self.layout_wrap_button();
     }
-    fn pins(&self) -> Vec<usize> {
+    pub(crate) fn pins(&self) -> Vec<usize> {
         self.tabs
             .iter()
             .enumerate()
@@ -523,47 +748,23 @@ impl App {
             + (self.pins().len().div_ceil(self.pin_columns()) as f32) * (self.pin_size() + 4.)
     }
     pub(crate) fn strip_slots(&self, rows: &[Row], offset: usize) -> Vec<(Row, f32, f32)> {
-        // Each fixed pin keeps its square. Titled tabs share what is left,
-        // narrowing to their site mark before the row needs to scroll.
-        let nav = self.nav_controls().count() as f32 * 26.;
-        let available =
-            (self.strip_buttons_start() - 136. - nav - self.address_strip_width()).max(36.);
-        let pinned = |row: &Row| matches!(*row,Row::Tab(i) if self.tabs[i].pinned);
-        let mut pins = 0;
-        let mut count = 0;
-        let mut minimum = 0.;
-        for row in rows.iter().skip(offset) {
-            let width = if pinned(row) { 32. } else { 38. };
-            if minimum + width > available {
-                break;
-            }
-            minimum += width;
-            count += 1;
-            pins += usize::from(pinned(row));
-        }
-        let tab_width =
-            ((available - 32. * pins as f32) / (count - pins).max(1) as f32).clamp(38., 188.);
-        let mut x = 100.
-            + self.address_strip_width()
-            + if self.visual.on(Visual::ToolbarLeft) {
-                nav
-            } else {
-                0.
-            };
-        rows.iter()
-            .skip(offset)
-            .take(count)
-            .map(|row| {
-                let width = if pinned(row) { 32. } else { tab_width };
-                let left = x;
-                x += width;
-                (*row, left, width)
-            })
+        self.project_strip_slots(rows, offset, false)
+    }
+    pub(super) fn project_strip_slots(
+        &self,
+        rows: &[Row],
+        offset: usize,
+        incoming_pinned: bool,
+    ) -> Vec<(Row, f32, f32)> {
+        self.strip_layout(rows, offset, incoming_pinned)
+            .slots
+            .into_iter()
+            .map(|s| (s.row, s.x, s.w))
             .collect()
     }
     pub(crate) fn capacity(&self) -> usize {
         if self.icon_column() {
-            return ((self.height - 146. - self.space_stack_height()) / 36.)
+            return ((self.height - self.rail_tabs_top() - 64. - self.space_stack_height()) / 36.)
                 .floor()
                 .max(1.) as usize;
         }
@@ -586,31 +787,64 @@ impl App {
             .iter()
             .position(|r| *r == Row::Tab(self.active));
         if let Some(index) = index {
-            let cap = self.capacity();
-            if index < self.tab_offset {
-                self.tab_offset = index;
-            }
-            if index >= self.tab_offset + cap {
-                self.tab_offset = index + 1 - cap;
+            if self.preferences.horizontal {
+                let rows = self.column_rows();
+                let candidate = self.strip_layout(&rows, self.tab_offset, false);
+                if !candidate.overflow {
+                    self.tab_offset = 0;
+                } else if !candidate
+                    .slots
+                    .iter()
+                    .any(|slot| slot.row == Row::Tab(self.active))
+                {
+                    let mut offset = index;
+                    if index >= self.tab_offset {
+                        while offset > self.tab_offset {
+                            let more = self.strip_layout(&rows, offset - 1, false);
+                            if !more.slots.iter().any(|s| s.row == Row::Tab(self.active)) {
+                                break;
+                            }
+                            offset -= 1;
+                        }
+                    }
+                    self.tab_offset = offset;
+                }
+            } else {
+                let cap = self.capacity();
+                if index < self.tab_offset {
+                    self.tab_offset = index;
+                }
+                if index >= self.tab_offset + cap {
+                    self.tab_offset = index + 1 - cap;
+                }
             }
         }
     }
     pub(crate) fn hit(&self, x: f32, y: f32) -> i32 {
+        if self.shows_update_action() {
+            let r = self.update_action_rect();
+            if (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y) {
+                return update_button::HIT;
+            }
+        }
+        if let Some(id) = self.rail_control_at(x, y) {
+            return id;
+        }
+        if (self.compact_header() || self.standalone_nav()) && (12. ..40.).contains(&y) && x >= 76.
+        {
+            if let Some((id, _)) = self.nav_controls().nth(((x - 76.) / 26.) as usize) {
+                return id;
+            }
+        }
+        if self.compact_header() {
+            return window_button_at(x, y).unwrap_or(-1);
+        }
         if self.workspace.cycle.visible {
             return self
                 .cycle_cards()
                 .into_iter()
                 .find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
                 .map_or(-1, |(i, _)| 19000 + i as i32);
-        }
-        if (35. ..self.side_width() - 9.).contains(&(x - self.column_origin())) {
-            if let Some((i, _)) = self
-                .folder_card_cells()
-                .into_iter()
-                .find(|(_, top)| y >= *top && y < *top + 26.)
-            {
-                return 18000 + i as i32;
-            }
         }
         if let Some(id) = self.player_hit(x, y) {
             return id;
@@ -665,12 +899,11 @@ impl App {
             y
         };
         let lights_x = x - self.column_origin();
-        if (12. ..=36.).contains(&lights_y) && (12. ..76.).contains(&lights_x) {
-            return match ((lights_x - 12.) / 21.) as i32 {
-                0 => 12,
-                1 => 10,
-                _ => 11,
-            };
+        if let Some(id) = (!self.stacked_rail())
+            .then(|| window_button_at(lights_x, lights_y))
+            .flatten()
+        {
+            return id;
         }
         if self.panel_title().is_some()
             && !self.field_open
@@ -700,6 +933,11 @@ impl App {
                 if x > (self.panel_right() + 8.) - 66. {
                     return panel_line::TO_TAB;
                 }
+                for (id, left) in self.panel_assistant_buttons() {
+                    if (left..left + 24.).contains(&x) {
+                        return id;
+                    }
+                }
                 return panel_line::ADDRESS;
             }
         }
@@ -716,6 +954,13 @@ impl App {
                     return 3000 + row as i32;
                 }
             }
+            if self.content_right() - self.left() > 500.
+                && self
+                    .settings_preview_button()
+                    .contains(x, y + self.page_top() - 8.)
+            {
+                return 9821;
+            }
             if self
                 .settings_action_button()
                 .contains(x, y + self.page_top() - 8.)
@@ -725,7 +970,7 @@ impl App {
             if x > self.content_right() - 48. && y < 48. {
                 return 2;
             }
-            if !self.settings_search.query.is_empty() {
+            if self.settings_search.active() {
                 let slice = self.search_slice();
                 return self
                     .settings_card()
@@ -734,13 +979,19 @@ impl App {
             }
             let card = self.settings_card();
             if let Some(row) = card.hit(x, y + self.page_top() - 8., self.settings_slice().len()) {
-                return 4000 + (self.settings_slice().start + row) as i32;
+                let start = self.settings_slice().start;
+                return self
+                    .choice_hit(&card, start, row, x, y + self.page_top() - 8.)
+                    .unwrap_or(4000 + (start + row) as i32);
             }
             return -1;
         }
         let screen_x = x;
         let x = x - self.column_origin();
-        let y = if self.preferences.horizontal && self.visual.on(Visual::Compact) && y < 36. {
+        let y = if self.preferences.horizontal
+            && self.visual.on(Visual::Compact)
+            && y < self.base_page_top()
+        {
             y + 8.
         } else {
             y
@@ -772,6 +1023,7 @@ impl App {
             }
         }
         if !self.preferences.horizontal
+            && !self.stacked_rail()
             && !self.expanded_column()
             && !self.page_toolbar()
             && self.visual.on(Visual::Extensions)
@@ -783,7 +1035,9 @@ impl App {
         if self.expanded_column() {
             if !self.page_toolbar()
                 && (12. ..40.).contains(&y)
-                && (self.nav_start()..self.nav_start() + 3. * self.nav_width()).contains(&x)
+                && (self.nav_start()
+                    ..self.nav_start() + self.nav_controls().count() as f32 * self.nav_width())
+                    .contains(&x)
             {
                 return self
                     .nav_controls()
@@ -840,40 +1094,37 @@ impl App {
                 }
             }
         } else {
-            if x > self.width - 40. && y < 44. {
+            if !self.stacked_rail() && x > self.width - 40. && y < 44. {
                 return 2;
             }
-            if self.preferences.horizontal && y > 10. && y < 42. {
-                let rows = self.sidebar_rows();
-                let slots = self.strip_slots(&rows, self.tab_offset);
-                for (row, left, width) in &slots {
-                    if (*left..*left + *width).contains(&x) {
-                        let i = match *row {
-                            Row::Tab(i) => i,
-                            Row::Group(i) => return 5000 + i as i32,
-                            Row::KeepLine => return 64,
-                            Row::Folder(i) => return 20000 + i as i32,
-                        };
-                        return if !self.tabs[i].pinned && *width >= 104. && x > *left + *width - 23.
-                        {
-                            2000 + i as i32
-                        } else {
-                            1000 + i as i32
-                        };
-                    }
+            if self.preferences.horizontal && y < 40. + self.strip_wrap.extra {
+                let layout = self.strip_layout(&self.sidebar_rows(), self.tab_offset, false);
+                if layout.overflow
+                    && (layout.toggle_x..layout.toggle_x + 26.).contains(&x)
+                    && (12. ..40.).contains(&y)
+                {
+                    return tab_strip::HIT;
                 }
-                let plus = slots.last().map_or_else(
-                    || {
-                        100. + self.address_strip_width()
-                            + if self.visual.on(Visual::ToolbarLeft) {
-                                self.nav_controls().count() as f32 * 26.
-                            } else {
-                                0.
-                            }
-                    },
-                    |(_, x, w)| x + w,
-                );
-                if (plus..plus + 32.).contains(&x) {
+                for slot in &layout.slots {
+                    if !(slot.x..slot.x + slot.w).contains(&x)
+                        || !(slot.y..slot.y + 28.).contains(&y)
+                    {
+                        continue;
+                    }
+                    let i = match slot.row {
+                        Row::Tab(i) => i,
+                        Row::Group(i) => return 5000 + i as i32,
+                        Row::KeepLine => return 64,
+                        Row::Folder(i) => return 20000 + i as i32,
+                    };
+                    return if !self.tabs[i].pinned && slot.w >= 62. && x > slot.x + slot.w - 23. {
+                        2000 + i as i32
+                    } else {
+                        1000 + i as i32
+                    };
+                }
+                let (x0, y0) = layout.add;
+                if (x0..x0 + 32.).contains(&x) && (y0..y0 + 28.).contains(&y) {
                     return 1;
                 }
             }
@@ -885,177 +1136,6 @@ impl App {
             }
         }
         -1
-    }
-    pub(crate) unsafe fn tab_actions(&mut self, index: usize, x: f32, y: f32) -> Result<()> {
-        if self.tabs.get(index).is_none() {
-            return Ok(());
-        }
-        self.action(Action::Select(index))?;
-        let tab = &self.tabs[index];
-        let global = tab
-            .pin_id
-            .map(|pin| pin_sharing::shared(&self.library, self.spaces.profile, pin))
-            .transpose()
-            .map_err(spaces::database_error)?
-            .unwrap_or(false);
-        let can_reopen = self.has_closed_tabs();
-        let site = self.current_site_rule().is_some();
-        let items = [
-            (if tab.pinned { "Unpin tab" } else { "Pin tab" }, true),
-            ("Close tab", true),
-            ("Site Information…", site),
-            ("Reopen closed tab\tCtrl+Shift+T", can_reopen),
-            ("Recently closed…", can_reopen),
-            ("Open in side panel", true),
-            ("Add to new tabs", self.private_folder.is_none() && site),
-            ("Tab group…", true),
-            (
-                "Move to space…",
-                self.workspace.on(workspace_settings::Item::Spaces),
-            ),
-            (
-                "Pinned row and folder…",
-                self.workspace.on(workspace_settings::Item::PinRows),
-            ),
-            ("Back to pinned page", tab.pin_id.is_some()),
-            (
-                "Send this site to this space",
-                site && self.workspace.on(workspace_settings::Item::Routes)
-                    && self.private_folder.is_none(),
-            ),
-            (
-                if global {
-                    "Keep in this space only"
-                } else {
-                    "Keep in every space"
-                },
-                tab.pin_id.is_some() && self.private_folder.is_none(),
-            ),
-            (
-                "Close other unpinned tabs",
-                self.tabs.iter().any(|t| !t.pinned && t.id != tab.id),
-            ),
-            ("Close tab group", tab.group.is_some() && !tab.pinned),
-            (
-                "Move tab earlier",
-                self.move_neighbor(index, false).is_some(),
-            ),
-            ("Move tab later", self.move_neighbor(index, true).is_some()),
-        ];
-        let choice = self.choose_items(
-            x,
-            y,
-            items
-                .into_iter()
-                .map(|(label, enabled)| components::MenuItem {
-                    label,
-                    enabled,
-                    checked: false,
-                }),
-        )?;
-        match choice {
-            Some(0) => self.action(Action::Pin),
-            Some(1) => self.action(Action::Close),
-            Some(2) => self.site_card(x, y),
-            Some(3) => self.action(Action::ReopenTab),
-            Some(4) => self.recently_closed_menu(x, y),
-            Some(5) => self.action(Action::PageInPanel),
-            Some(6) => {
-                let (url, title) = (tab.url.clone(), tab.title.clone());
-                self.save_tile(&url, &title)
-            }
-            Some(7) => self.group_menu(index, x, y),
-            Some(8) => self.move_menu(index, x, y),
-            Some(9) => self.arrange_pin(index, x, y),
-            Some(10) => self.pin_home(index),
-            Some(12) => {
-                if let Some(id) = tab.pin_id {
-                    pin_sharing::change(
-                        &mut self.library,
-                        self.spaces.profile,
-                        id,
-                        &tab.title,
-                        !global,
-                    )
-                    .map_err(spaces::database_error)?;
-                }
-                self.workspace
-                    .shelves
-                    .load(&self.library)
-                    .map_err(spaces::database_error)?;
-                self.invalidate();
-                Ok(())
-            }
-            Some(13) => self.close_batch(index, false),
-            Some(14) => self.close_batch(index, true),
-            Some(15) => self.move_tab_row(index, false),
-            Some(16) => self.move_tab_row(index, true),
-            Some(11) => {
-                if let Some(host) = shield::host(&tab.url) {
-                    self.library.execute("INSERT INTO space_routes(host,space) VALUES(?,?) ON CONFLICT(host) DO UPDATE SET space=excluded.space",rusqlite::params![host,self.spaces.id]).map_err(spaces::database_error)?;
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
-    }
-    pub(crate) unsafe fn choose<'a>(
-        &self,
-        x: f32,
-        y: f32,
-        names: impl Iterator<Item = &'a str>,
-        selected: &str,
-    ) -> Result<Option<usize>> {
-        self.choose_items(
-            x,
-            y,
-            names.map(|name| {
-                let mut item = components::MenuItem::new(name);
-                item.checked = name == selected;
-                item
-            }),
-        )
-    }
-    pub(crate) unsafe fn choose_items<'a>(
-        &self,
-        x: f32,
-        y: f32,
-        items: impl Iterator<Item = components::MenuItem<'a>>,
-    ) -> Result<Option<usize>> {
-        let menu = CreatePopupMenu()?;
-        let result = (|| -> Result<Option<usize>> {
-            for (index, item) in items.enumerate() {
-                let checked = if item.checked {
-                    MF_CHECKED
-                } else {
-                    MF_UNCHECKED
-                };
-                AppendMenuW(
-                    menu,
-                    MF_STRING | checked | if item.enabled { MF_ENABLED } else { MF_GRAYED },
-                    index + 1,
-                    PCWSTR(wide(&item.label.replace('&', "&&")).as_ptr()),
-                )?;
-            }
-            let mut point = POINT {
-                x: (x * self.scale) as i32,
-                y: (y * self.scale) as i32,
-            };
-            ClientToScreen(self.hwnd, &mut point).ok()?;
-            let item = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD,
-                point.x,
-                point.y,
-                Some(0),
-                self.hwnd,
-                None,
-            )
-            .0;
-            Ok((item as usize).checked_sub(1))
-        })();
-        DestroyMenu(menu)?;
-        result
     }
     pub(crate) unsafe fn change_form_setting(&mut self, password: bool) -> Result<()> {
         if !password {
@@ -1075,20 +1155,36 @@ impl App {
         Ok(())
     }
     pub(crate) unsafe fn click(&mut self, x: f32, y: f32) -> Result<()> {
+        self.click_with_modifiers(
+            x,
+            y,
+            GetKeyState(VK_CONTROL.0 as i32) < 0,
+            GetKeyState(VK_SHIFT.0 as i32) < 0,
+        )
+    }
+
+    pub(crate) unsafe fn click_with_modifiers(
+        &mut self,
+        x: f32,
+        y: f32,
+        ctrl: bool,
+        shift: bool,
+    ) -> Result<()> {
+        self.dismiss_footer();
         if self.workspace.cycle.visible {
             return self.click_cycle(x, y);
         }
         let action = match self.hit(x, y) {
+            update_button::HIT => return update_button::activate(self, false),
+            tab_strip::HIT => return self.toggle_strip_wrap(),
             id @ 9300..=9308 => {
                 self.select_home_background((id - 9300) as usize)?;
                 None
             }
-            media_chrome::PLAY => {
-                self.player_action(false)?;
-                None
-            }
-            media_chrome::VISIT => {
-                self.player_action(true)?;
+            media_chrome::PLAY | media_chrome::VISIT | media_chrome::DISMISS => {
+                if let Some((id, control)) = self.player_target(x, y) {
+                    self.player_action(id, control)?;
+                }
                 None
             }
             id @ extensions::FIRST_PIN..=extensions::LAST_PIN => {
@@ -1116,7 +1212,19 @@ impl App {
                 y,
             )?,
             id @ 8000..9000 => {
-                self.choose_setting_hit((id - 8000) as usize)?;
+                let index = (id - 8000) as usize;
+                let Some(setting) = self.settings_search.hits.get(index).copied() else {
+                    return Ok(());
+                };
+                let target = setting.page.controls()[setting.row];
+                if self.search_switch_contains(index, x, y)
+                    && matches!(target.value(self), components::Value::Toggle(_))
+                {
+                    target.activate(self, x, y)?;
+                    self.invalidate();
+                } else {
+                    self.choose_setting_hit(index)?;
+                }
                 None
             }
             n @ 7100..7112 => {
@@ -1153,6 +1261,10 @@ impl App {
                 self.clear_loose_pages()?;
                 None
             }
+            24 if self.expanded_column() && y > self.height - 44. => {
+                self.open_settings_page(Page::Extensions)?;
+                None
+            }
             24 => Some(Action::ExtensionActions),
             1 => Some(Action::New(navigation::HOME.into())),
             2 => Some(Action::Settings),
@@ -1182,10 +1294,6 @@ impl App {
                 self.space_menu(x, y, false)?;
                 None
             }
-            n @ 18000..18032 => {
-                self.workspace.folder_card = None;
-                Some(Action::Select((n - 18000) as usize))
-            }
             n @ 12000..18000 => {
                 if let Some(button) = self.workspace.shelves.spaces.get((n - 12000) as usize) {
                     if button.id == self.spaces.id {
@@ -1213,13 +1321,30 @@ impl App {
                 self.panel_line_command(self.hit(x, y))?;
                 None
             }
+            id @ footer_menu::FIRST..=footer_menu::LAST => {
+                self.show_assistant(
+                    side_panel::ASSISTANTS[(id - footer_menu::FIRST) as usize]
+                        .url
+                        .into(),
+                )?;
+                None
+            }
             6 => Some(Action::Panel),
             20 => Some(Action::Back),
             21 => Some(Action::Forward),
             22 => Some(Action::Reload),
+            23 if self.new_tab_draft() => {
+                let _ = SetFocus(Some(self.edit));
+                None
+            }
             23 => Some(Action::Address),
-            row @ 3000..=3011 => {
+            row if (3000..3000 + Page::RAIL.len() as i32).contains(&row) => {
                 self.open_settings_page(Page::RAIL[(row - 3000) as usize])?;
+                self.settings_focus = row;
+                None
+            }
+            id @ settings_choices::FIRST..=settings_choices::LAST => {
+                self.apply_window_choice(id)?;
                 None
             }
             n @ 4000..5000 => {
@@ -1236,8 +1361,31 @@ impl App {
             }
             n if (1000..2000).contains(&n) => {
                 let index = (n - 1000) as usize;
+                let pinned = self.tabs[index].pinned;
+                if ctrl
+                    && (!pinned
+                        || self.workspace.on(workspace_settings::Item::PinRows)
+                            && (!self.workspace.on(workspace_settings::Item::PinOpensTab) || shift))
+                {
+                    self.selected_tabs
+                        .retain(|id| self.tabs.iter().any(|t| t.id == *id && t.pinned == pinned));
+                    let id = self.tabs[index].id;
+                    if self.selected_tabs.is_empty() {
+                        if let Some(active) =
+                            self.current().filter(|t| t.pinned == pinned && t.id != id)
+                        {
+                            self.selected_tabs.insert(active.id);
+                        }
+                    }
+                    if !self.selected_tabs.remove(&id) {
+                        self.selected_tabs.insert(id);
+                    }
+                    self.invalidate();
+                    return Ok(());
+                }
+                self.selected_tabs.clear();
                 if self.workspace.on(workspace_settings::Item::PinOpensTab)
-                    && GetKeyState(VK_CONTROL.0 as i32) < 0
+                    && ctrl
                     && self.tabs.get(index).is_some_and(|t| t.pinned)
                 {
                     return self.open_pin_copy(index);
@@ -1269,7 +1417,7 @@ impl App {
             }
             _ => {
                 if self.field_open {
-                    Some(Action::HideEdit)
+                    Some(Action::BlurEdit)
                 } else {
                     None
                 }
@@ -1281,24 +1429,39 @@ impl App {
         Ok(())
     }
     pub(crate) unsafe fn paint(&self) -> Result<()> {
+        self.begin_tab_paint();
+        if !self.liquid_selection() {
+            self.effects.lens.clear();
+        }
         let g = &self.graphics;
         let w = self.content_right();
         let h = self.height;
-        let (frame, ground, ink, muted, wash, hairline) = if self.preferences.dark {
-            (0x131313, 0x1c1c1c, 0xededed, 0x949494, 0x2d2d2d, 0x333333)
+        let colors = native_bubbles::palette();
+        let rgb = native_bubbles::rgb;
+        let ground = rgb(colors.background);
+        let ink = rgb(colors.text);
+        let muted = rgb(colors.secondary);
+        let wash = rgb(colors.edit);
+        let frame = if colors.high_contrast {
+            ground
         } else {
-            (0xf4f4f4, 0xffffff, 0x171717, 0x8c8c8c, 0xefefef, 0xe8e8e8)
+            native_bubbles::blend(
+                ground,
+                if self.preferences.dark { 0 } else { 0xffffff },
+                0.34,
+            )
+        };
+        let hairline = if colors.high_contrast {
+            ink
+        } else {
+            native_bubbles::blend(ground, rgb(colors.border), 0.32)
         };
         let loading_line = |tab: &Tab, left: f32, right: f32, bottom: f32| {
             if let Some((width, opacity)) = tab.progress.line(self.chrome_motion()) {
                 g.panel(
                     rect(left, bottom - 2., left + (right - left) * width, bottom),
                     1.,
-                    if self.preferences.dark {
-                        0x69afff
-                    } else {
-                        0x0067c0
-                    },
+                    rgb(colors.accent().0),
                     opacity,
                 );
             }
@@ -1341,6 +1504,36 @@ impl App {
                 g.liquid_frame(room, self.scale, self.preferences.dark);
             }
             g.grain(room, self.preferences.glass_grain);
+        }
+        if self.compact_header() {
+            self.paint_window_buttons();
+            for (n, (id, icon)) in self.nav_controls().enumerate() {
+                let x = 76. + 26. * n as f32;
+                components::Palette::new(self.preferences.dark).surface(
+                    g,
+                    rect(x, 12., x + 26., 40.),
+                    components::SMALL_RADIUS,
+                    self.control_state(id),
+                );
+                g.icon(icon, x + 13., 26., 14., muted);
+            }
+            if let Some(tab) = self.current() {
+                let site = shield::host(&tab.url).unwrap_or_default();
+                g.text(
+                    &site,
+                    rect(
+                        84. + self.navigation_slots() as f32 * 26.,
+                        8.,
+                        self.width - 138.,
+                        43.,
+                    ),
+                    13.,
+                    ink,
+                );
+                loading_line(tab, 6., self.width - 6., 48.);
+            }
+            self.update_button.paint(self);
+            return g.end();
         }
         g.panel(
             rect(
@@ -1398,6 +1591,15 @@ impl App {
             let w = self.panel_right() + 8.;
             let top = self.page_top();
             g.panel(rect(left, top, w - 8., top + 32.), 6., wash, 1.);
+            let panel_button = |id, x, end| {
+                components::Palette::new(self.preferences.dark).surface(
+                    g,
+                    rect(x, top + 2., end, top + 30.),
+                    6.,
+                    self.control_state(id),
+                )
+            };
+            panel_button(6, w - 38., w - 8.);
             if let Some(url) = self.panel_site_url() {
                 let host = shield::host(url).unwrap_or_default();
                 let host = host.strip_prefix("www.").unwrap_or(&host);
@@ -1406,11 +1608,34 @@ impl App {
                 } else {
                     host.to_owned()
                 };
-                for (offset, icon) in [(13., Icon::Back), (37., Icon::Forward), (61., Icon::Reload)]
-                {
+                let mut address_end = w - 66.;
+                for (id, x) in self.panel_assistant_buttons() {
+                    address_end = address_end.min(x);
+                    panel_button(id, x, x + 24.);
+                    g.provider_icon(
+                        (id - footer_menu::FIRST) as usize,
+                        x + 12.,
+                        top + 16.,
+                        16.,
+                        ink,
+                    );
+                }
+                panel_button(panel_line::ADDRESS, left + 73., address_end);
+                panel_button(panel_line::TO_TAB, w - 66., w - 38.);
+                for (offset, icon, id) in [
+                    (13., Icon::Back, panel_line::BACK),
+                    (37., Icon::Forward, panel_line::FORWARD),
+                    (61., Icon::Reload, panel_line::RELOAD),
+                ] {
+                    panel_button(id, left + offset - 11., left + offset + 11.);
                     g.icon(icon, left + offset, top + 16., 13., muted);
                 }
-                g.text(&label, rect(left + 77., top, w - 66., top + 32.), 12., ink);
+                g.text(
+                    &label,
+                    rect(left + 77., top, address_end, top + 32.),
+                    12.,
+                    ink,
+                );
                 g.text("↗", rect(w - 58., top, w - 38., top + 32.), 15., ink);
             } else {
                 g.text(title, rect(left + 10., top, w - 45., top + 32.), 12., ink);
@@ -1429,9 +1654,14 @@ impl App {
         }
         let action_x = self.extension_button_x();
         let palette = components::Palette::new(self.preferences.dark);
-        if self.preferences.horizontal {
+        if self.preferences.horizontal || self.standalone_nav() {
+            let start = if self.preferences.horizontal {
+                self.horizontal_nav_start()
+            } else {
+                76.
+            };
             for (n, (id, icon)) in self.nav_controls().enumerate() {
-                let x = self.horizontal_nav_start() + 26. * n as f32;
+                let x = start + 26. * n as f32;
                 palette.surface(
                     g,
                     rect(x, 12., x + 26., 40.),
@@ -1461,7 +1691,8 @@ impl App {
                 );
                 self.paint_extension_or_icon(id, icon, x + 13., 26., 14., muted);
             }
-        } else if !self.expanded_column()
+        } else if !self.stacked_rail()
+            && !self.expanded_column()
             && !self.page_toolbar()
             && self.visual.on(Visual::Extensions)
         {
@@ -1473,10 +1704,7 @@ impl App {
             );
             g.icon(Icon::Puzzle, action_x + 14.5, 26., 15., muted);
         }
-        for (n, c) in [0xff6058, 0xfebc2e, 0x28c840].iter().enumerate() {
-            let x = 19. + n as f32 * 20.;
-            g.panel(rect(x - 6., 20., x + 6., 32.), 6., *c, 0.95);
-        }
+        self.paint_window_buttons();
         let shift = self.column_paint_shift();
         if let Some(x) = shift {
             g.context
@@ -1503,13 +1731,38 @@ impl App {
                 );
                 g.icon(icon, x + self.nav_width() / 2., 26., 14., muted);
             }
-            for (n, i) in self.pins().iter().enumerate() {
+            let pins = self.pins();
+            let lifted_pin = self
+                .lifted_tab()
+                .and_then(|id| pins.iter().position(|i| self.tabs[*i].id == id));
+            let ordered = pins
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| Some(*n) != lifted_pin)
+                .chain(lifted_pin.map(|n| (n, &pins[n])));
+            for (n, i) in ordered {
+                if self.tab_in_drag_card(Row::Tab(*i)) {
+                    continue;
+                }
                 let x = 10. + (n % self.pin_columns()) as f32 * (self.pin_size() + 4.);
                 let y = self.pins_top() + (n / self.pin_columns()) as f32 * (self.pin_size() + 4.);
+                let (x, y) = self.pin_drag_position(*i, n, x, y);
                 let square = self.pin_size();
                 let inset = (square - 16.) / 2.;
-                let live = *i == self.active;
+                let transform = if self.tab_drag.is_none() {
+                    self.tab_paint_transform(self.tabs[*i].id, rect(x, y, x + square, y + square))
+                } else {
+                    None
+                };
+                let live = *i == self.active && !self.new_tab_draft() && !self.pinned_start;
                 let hot = self.hover == 1000 + *i as i32;
+                self.paint_drag_surface(
+                    Row::Tab(*i),
+                    rect(x, y, x + square, y + square),
+                    9.,
+                    wash,
+                    muted,
+                );
                 let alpha = match (self.preferences.dark, live, hot) {
                     (true, true, _) => 0.1243,
                     (false, true, _) => 0.0995,
@@ -1524,17 +1777,39 @@ impl App {
                     if self.preferences.dark { 0xffffff } else { 0 },
                     alpha,
                 );
+                palette.surface(
+                    g,
+                    rect(x, y, x + square, y + square),
+                    9.,
+                    self.control_state(1000 + *i as i32),
+                );
+                self.paint_reading_position(
+                    &self.tabs[*i],
+                    rect(x, y, x + square, y + square),
+                    9.,
+                    ink,
+                );
                 loading_line(&self.tabs[*i], x + 4., x + square - 4., y + square - 1.);
                 if let Some(number) = self.tab_number(*i) {
                     g.monogram(&number, rect(x, y, x + square, y + square), 13., ink);
+                } else if self.tabs[*i].progress.loading() {
+                    g.loading_ring(
+                        self.tabs[*i].id,
+                        x + square / 2.,
+                        y + square / 2.,
+                        11.,
+                        muted,
+                        self.chrome_motion(),
+                    );
                 } else if let Some(icon) = self.tabs[*i]
                     .icon
-                    .as_ref()
+                    .for_pixels(16. * self.scale)
                     .filter(|_| !self.preferences.tab_letters)
                 {
-                    g.image(
+                    g.favicon(
                         icon,
                         rect(x + inset, y + inset, x + inset + 16., y + inset + 16.),
+                        1.,
                     );
                 } else {
                     let mark = self.tabs[*i].monogram();
@@ -1558,20 +1833,30 @@ impl App {
                     g.panel(badge, 6., 0xed3d36, 1.);
                     g.monogram(&count, badge, 8., 0xffffff);
                 }
+                if let Some(prior) = transform {
+                    g.context.SetTransform(&prior);
+                }
             }
             let top = self.rows_top();
-            let loose = self.sidebar_rows();
+            let mut loose = self.sidebar_rows();
+            self.preview_drag_rows(&mut loose);
             let lens = loose
                 .iter()
                 .skip(self.tab_offset)
                 .take(self.capacity())
                 .position(|i| *i == Row::Tab(self.active))
                 .map(|row| {
-                    let y = top + row as f32 * self.row_step();
-                    let (offset, stretch) = self.lens_sample();
+                    let y = self
+                        .drag_position(Row::Tab(self.active), top + row as f32 * self.row_step());
                     let height = self.row_step() - 2.;
+                    let (offset, extent, stretch) =
+                        if self.lifted_tab().is_some() || self.incoming.is_some() {
+                            (0., 0., 0.)
+                        } else {
+                            self.lens_sample(y + height / 2., height)
+                        };
                     let center = y + offset + height / 2.;
-                    let half = height * (1. + stretch) / 2.;
+                    let half = (height + extent).max(0.) * (1. + stretch) / 2.;
                     let bottom = top + self.capacity() as f32 * self.row_step();
                     let inset = (self.side_width() - 20.) * stretch * 0.3;
                     (
@@ -1584,19 +1869,41 @@ impl App {
                         stretch,
                     )
                 })
-                .filter(|(area, _)| area.bottom > area.top);
+                .filter(|(area, _)| area.bottom > area.top && !self.new_tab_draft());
+            if lens.is_none() {
+                self.effects.lens.clear();
+            }
             if let Some((area, _)) = lens {
                 g.tab_ground(area, self.preferences.dark, true, self.liquid_selection());
             }
-            let mut shown = 0;
-            for (row, i) in loose
+            let visible = loose
                 .iter()
                 .skip(self.tab_offset)
                 .take(self.capacity())
-                .enumerate()
+                .enumerate();
+            let shown = visible.len();
+            let lifted = self.lifted_tab();
+            if lifted.is_some() {
+                g.context.PushAxisAlignedClip(
+                    &rect(
+                        0.,
+                        top,
+                        self.side_width(),
+                        top + shown as f32 * self.row_step(),
+                    ),
+                    D2D1_ANTIALIAS_MODE_ALIASED,
+                );
+            }
+            let is_lifted = |row: Row| lifted.is_some() && self.lifted_row(row);
+            for (row, i) in visible
+                .clone()
+                .filter(|(_, r)| !is_lifted(**r))
+                .chain(visible.filter(|(_, r)| is_lifted(**r)))
             {
-                shown += 1;
-                let y = top + row as f32 * self.row_step();
+                if self.tab_in_drag_card(*i) {
+                    continue;
+                }
+                let y = self.drag_position(*i, top + row as f32 * self.row_step());
                 let i = match i {
                     Row::KeepLine => {
                         let hovered = matches!(self.hover, 64 | 65) && self.has_loose_pages();
@@ -1629,6 +1936,12 @@ impl App {
                     }
                     Row::Tab(i) => i,
                     Row::Folder(i) => {
+                        palette.surface(
+                            g,
+                            rect(10., y, self.side_width() - 10., y + self.row_step() - 2.),
+                            9.,
+                            self.control_state(20000 + *i as i32),
+                        );
                         let (label, folded) = self.folder_label(*i);
                         let indent = self.folder_indent(*i);
                         g.icon(
@@ -1663,6 +1976,12 @@ impl App {
                         continue;
                     }
                     Row::Group(i) => {
+                        palette.surface(
+                            g,
+                            rect(10., y, self.side_width() - 10., y + self.row_step() - 2.),
+                            9.,
+                            self.control_state(5000 + *i as i32),
+                        );
                         let name = self.tabs[*i].group.as_deref().unwrap_or("");
                         let disclosure = if self.spaces.folded.contains(name) {
                             Icon::Forward
@@ -1686,19 +2005,35 @@ impl App {
                 let t = &self.tabs[*i];
                 let indent = self.pin_indent(*i);
                 let icon_y = y + (self.row_step() - 30.) / 2.;
-                let selected = *i == self.active;
-                if self.hover == 1000 + *i as i32 || self.hover == 2000 + *i as i32 {
-                    g.panel(
-                        rect(10., y, self.side_width() - 10., y + self.row_step() - 2.),
-                        9.,
-                        if self.preferences.dark { 0xffffff } else { 0 },
-                        if self.preferences.dark {
-                            0.0595
-                        } else {
-                            0.0419
-                        },
-                    );
-                }
+                let prior_transform = self.tab_paint_transform(
+                    t.id,
+                    rect(10., y, self.side_width() - 10., y + self.row_step() - 2.),
+                );
+                let selected = *i == self.active && !self.new_tab_draft() && !self.pinned_start;
+                let id = if self.hover == 2000 + *i as i32 {
+                    2000
+                } else {
+                    1000
+                } + *i as i32;
+                palette.surface(
+                    g,
+                    rect(10., y, self.side_width() - 10., y + self.row_step() - 2.),
+                    9.,
+                    self.control_state(id),
+                );
+                self.paint_drag_surface(
+                    Row::Tab(*i),
+                    rect(10., y, self.side_width() - 10., y + self.row_step() - 2.),
+                    9.,
+                    wash,
+                    muted,
+                );
+                self.paint_reading_position(
+                    t,
+                    rect(10., y, self.side_width() - 10., y + self.row_step() - 2.),
+                    9.,
+                    ink,
+                );
                 loading_line(t, 16., self.side_width() - 16., y + self.row_step() - 3.);
                 let mark = t.monogram();
                 if let Some(number) = self.tab_number(*i) {
@@ -1708,9 +2043,12 @@ impl App {
                         11.,
                         ink,
                     );
-                } else if let Some(icon) = t.icon.as_ref().filter(|_| !self.preferences.tab_letters)
+                } else if let Some(icon) = t
+                    .icon
+                    .for_pixels(15. * self.scale)
+                    .filter(|_| !self.preferences.tab_letters)
                 {
-                    g.image_opacity(
+                    g.favicon(
                         icon,
                         rect(21. + indent, icon_y + 7., 36. + indent, icon_y + 22.),
                         if self.dim_tab(t) { 0.5 } else { 1. },
@@ -1750,11 +2088,7 @@ impl App {
                         }
                     } else {
                         if self.dim_tab(t) {
-                            if self.preferences.dark {
-                                0x747474
-                            } else {
-                                0xa0a0a0
-                            }
+                            native_bubbles::blend(muted, ground, 0.22)
                         } else {
                             muted
                         }
@@ -1768,12 +2102,48 @@ impl App {
                         11.,
                         muted,
                     );
+                } else if t.progress.loading() {
+                    g.loading_ring(
+                        t.id,
+                        self.side_width() - 22.,
+                        y + (self.row_step() - 2.) / 2.,
+                        10.,
+                        muted,
+                        self.chrome_motion(),
+                    );
                 }
+                if let Some(prior) = prior_transform {
+                    g.context.SetTransform(&prior);
+                }
+            }
+            if lifted.is_some() {
+                g.context.PopAxisAlignedClip();
             }
             if let Some((area, stretch)) = lens.filter(|(_, s)| *s > 0.001) {
                 g.refract(area, self.scale, stretch * 25.)?;
             }
-            let y = top + shown as f32 * self.row_step() + 2.;
+            let y = self
+                .preview_add()
+                .map_or(top + shown as f32 * self.row_step(), |c| c.y)
+                + 2.;
+            let prior = self.tab_paint_transform(
+                tab_motion::DRAFT,
+                rect(10., y, self.side_width() - 10., y + self.row_step() - 2.),
+            );
+            if self.new_tab_draft() || self.pinned_start {
+                g.panel(
+                    rect(10., y, self.side_width() - 10., y + self.row_step() - 2.),
+                    9.,
+                    ink,
+                    0.12,
+                );
+            }
+            palette.surface(
+                g,
+                rect(10., y, self.side_width() - 10., y + self.row_step() - 2.),
+                9.,
+                self.control_state(1),
+            );
             g.icon(Icon::Add, 27.5, y + (self.row_step() - 2.) / 2., 13., muted);
             g.text(
                 if self.private_folder.is_some() {
@@ -1785,6 +2155,9 @@ impl App {
                 12.5,
                 muted,
             );
+            if let Some(prior) = prior {
+                g.context.SetTransform(&prior);
+            }
             if self.space_cells().is_empty()
                 && (self.spaces.id != 1
                     || self.spaces.name != "Home"
@@ -1806,41 +2179,92 @@ impl App {
                     components::SMALL_RADIUS,
                     self.control_state(id),
                 );
-                self.paint_extension_or_icon(
-                    id,
-                    icon,
-                    x + self.foot_width() / 2.,
-                    h - 26.,
-                    15.,
-                    muted,
-                );
+                let provider = if id == 6 {
+                    self.default_provider()
+                } else {
+                    None
+                };
+                if !provider.is_some_and(|i| {
+                    g.provider_icon(
+                        i,
+                        x + self.foot_width() / 2. - if id == 6 { 2. } else { 0. },
+                        h - 26.,
+                        (self.foot_width() - 4.).clamp(10., 15.),
+                        ink,
+                    )
+                }) {
+                    self.paint_extension_or_icon(
+                        id,
+                        icon,
+                        x + self.foot_width() / 2. - if id == 6 { 2. } else { 0. },
+                        h - 26.,
+                        if id == 6 { 13. } else { 15. },
+                        muted,
+                    );
+                }
+                if id == 6 {
+                    let cx = x + self.foot_width() / 2. + 7.;
+                    g.icon(Icon::DropUp, cx, h - 25., 9., muted);
+                }
             }
         } else {
             if self.preferences.horizontal {
-                let rows = self.sidebar_rows();
-                let slots = self.strip_slots(&rows, self.tab_offset);
-                let plus = slots.last().map_or_else(
-                    || {
-                        100. + self.address_strip_width()
-                            + if self.visual.on(Visual::ToolbarLeft) {
-                                self.nav_controls().count() as f32 * 26.
-                            } else {
-                                0.
-                            }
-                    },
-                    |(_, x, w)| x + w,
-                );
-                let (offset, stretch) = self.lens_sample();
-                let top = 12. + 14. * stretch * 0.6;
-                let bottom = 40. - 14. * stretch * 0.6;
-                let strip_start = slots.first().map_or(100., |(_, x, _)| *x);
-                let selected = slots.iter().find(|(r, _, _)| *r == Row::Tab(self.active));
-                let (left, right) = selected.map_or((0., 0.), |(_, x, tw)| {
+                let mut rows = self.sidebar_rows();
+                self.preview_drag_rows(&mut rows);
+                let layout = self.strip_layout(&rows, self.tab_offset, false);
+                let (plus, add_y) = self.preview_add().map_or(layout.add, |c| (c.x, c.y));
+                self.sync_wrap_button(&layout);
+                let mut slots = layout.slots;
+                for s in &mut slots {
+                    if let Some(c) = self.preview_row(s.row) {
+                        (s.x, s.y, s.w) = (c.x, c.y, c.w);
+                    }
+                    if self.tab_drag.is_some() {
+                        (s.x, s.y) = self.header_drag_position(s.row, s.x, s.y);
+                    }
+                }
+                slots.sort_by_key(|s| self.lifted_row(s.row));
+                let selected = slots
+                    .iter()
+                    .find(|s| !self.pinned_start && s.row == Row::Tab(self.active));
+                if selected.is_none() {
+                    self.effects.lens.clear();
+                }
+                let (left, right, selected_y, stretch) = selected.map_or((0., 0., 12., 0.), |s| {
+                    let width = s.w - 2.;
+                    let center = s.x + width / 2.;
+                    let (offset, extent, stretch) = if self.lifted_tab().is_some()
+                        || self.incoming.is_some()
+                        || self.strip_wrap.extra > 0.
+                    {
+                        (0., 0., 0.)
+                    } else {
+                        self.lens_sample(center, width)
+                    };
+                    let half = (width + extent).max(0.) * (1. + stretch) / 2.;
+                    let start = slots
+                        .iter()
+                        .filter(|c| c.y == s.y)
+                        .map(|c| c.x)
+                        .fold(f32::INFINITY, f32::min);
+                    let end = slots
+                        .iter()
+                        .filter(|c| c.y == s.y)
+                        .map(|c| c.x + c.w)
+                        .fold(0., f32::max);
                     (
-                        (x + offset - tw * stretch / 2.).max(strip_start),
-                        (x + offset + tw - 2. + tw * stretch / 2.).min(plus),
+                        (center + offset - half).max(start),
+                        (center + offset + half).min(end),
+                        s.y,
+                        stretch,
                     )
                 });
+                let top = selected_y + 14. * stretch * 0.6;
+                let bottom = selected_y + 28. - 14. * stretch * 0.6;
+                g.context.PushAxisAlignedClip(
+                    &rect(0., 0., w, 40. + self.strip_wrap.extra),
+                    D2D1_ANTIALIAS_MODE_ALIASED,
+                );
                 if right > left {
                     g.tab_ground(
                         rect(left, top, right, bottom),
@@ -1849,46 +2273,108 @@ impl App {
                         self.liquid_selection(),
                     );
                 }
-                for (entry, x, tw) in slots {
+                for slot in slots {
+                    let (entry, x, tw, dy) = (slot.row, slot.x, slot.w, slot.y - 12.);
+                    if tw < 4. || self.tab_in_drag_card(entry) {
+                        continue;
+                    }
                     let i = match entry {
                         Row::Tab(i) => i,
                         Row::KeepLine | Row::Folder(_) => continue,
                         Row::Group(i) => {
+                            palette.surface(
+                                g,
+                                rect(x, 12. + dy, x + tw - 2., 40. + dy),
+                                8.,
+                                self.control_state(5000 + i as i32),
+                            );
                             let name = self.tabs[i].group.as_deref().unwrap_or("");
                             let disclosure = if self.spaces.folded.contains(name) {
                                 Icon::Forward
                             } else {
                                 Icon::Disclosure
                             };
-                            g.icon(disclosure, x + 10., 26., 10., muted);
-                            g.text(name, rect(x + 21., 13., x + tw - 5., 39.), 12., ink);
+                            g.icon(disclosure, x + 10., 26. + dy, 10., muted);
+                            g.text(
+                                name,
+                                rect(x + 21., 13. + dy, x + tw - 5., 39. + dy),
+                                12.,
+                                ink,
+                            );
                             continue;
                         }
                     };
                     let t = &self.tabs[i];
-                    let icon_x = if tw < 104. {
+                    let prior_transform =
+                        self.tab_paint_transform(t.id, rect(x, 12. + dy, x + tw - 2., 40. + dy));
+                    let id = if self.hover == 2000 + i as i32 {
+                        2000
+                    } else {
+                        1000
+                    } + i as i32;
+                    palette.surface(
+                        g,
+                        rect(x, 12. + dy, x + tw - 2., 40. + dy),
+                        8.,
+                        self.control_state(id),
+                    );
+                    self.paint_drag_surface(
+                        entry,
+                        rect(x, 12. + dy, x + tw - 2., 40. + dy),
+                        8.,
+                        wash,
+                        muted,
+                    );
+                    self.paint_reading_position(
+                        t,
+                        rect(x, 12. + dy, x + tw - 2., 40. + dy),
+                        8.,
+                        ink,
+                    );
+                    let icon_x = if tw < 62. {
                         x + (tw - 15.) / 2.
                     } else {
                         x + 11.
                     };
                     if let Some(number) = self.tab_number(i) {
-                        g.monogram(&number, rect(icon_x, 18.5, icon_x + 15., 33.5), 11., ink);
-                    } else if let Some(icon) =
-                        t.icon.as_ref().filter(|_| !self.preferences.tab_letters)
+                        g.monogram(
+                            &number,
+                            rect(icon_x, 18.5 + dy, icon_x + 15., 33.5 + dy),
+                            11.,
+                            ink,
+                        );
+                    } else if tw < 62. && t.progress.loading() {
+                        g.loading_ring(
+                            t.id,
+                            icon_x + 7.5,
+                            26. + dy,
+                            if t.pinned { 11. } else { 10. },
+                            muted,
+                            self.chrome_motion(),
+                        );
+                    } else if let Some(icon) = t
+                        .icon
+                        .for_pixels(15. * self.scale)
+                        .filter(|_| !self.preferences.tab_letters)
                     {
-                        g.image_opacity(
+                        g.favicon(
                             icon,
-                            rect(icon_x, 18.5, icon_x + 15., 33.5),
+                            rect(icon_x, 18.5 + dy, icon_x + 15., 33.5 + dy),
                             if self.dim_tab(t) { 0.5 } else { 1. },
                         );
                     } else {
                         let letter = t.monogram();
-                        g.monogram(&letter, rect(icon_x, 18.5, icon_x + 15., 33.5), 11., muted);
+                        g.monogram(
+                            &letter,
+                            rect(icon_x, 18.5 + dy, icon_x + 15., 33.5 + dy),
+                            11.,
+                            muted,
+                        );
                     }
-                    if tw >= 104. {
+                    if !t.pinned && tw >= 62. {
                         g.text(
                             &self.row_label(t),
-                            rect(x + 32., 13., x + tw - 24., 39.),
+                            rect(x + 32., 13. + dy, x + tw - 24., 39. + dy),
                             12.5,
                             if i == self.active || self.visual.on(Visual::HighContrast) {
                                 if self.dim_tab(t) {
@@ -1898,22 +2384,35 @@ impl App {
                                 }
                             } else {
                                 if self.dim_tab(t) {
-                                    if self.preferences.dark {
-                                        0x747474
-                                    } else {
-                                        0xa0a0a0
-                                    }
+                                    native_bubbles::blend(muted, ground, 0.22)
                                 } else {
                                     muted
                                 }
                             },
                         );
                     }
-                    loading_line(t, x + 6., x + tw - 8., 39.);
-                    if tw >= 104. {
-                        g.icon(Icon::Close, x + tw - 13., 26., 11., muted);
+                    loading_line(t, x + 6., x + tw - 8., 39. + dy);
+                    if !t.pinned && tw >= 62. {
+                        let hovered =
+                            self.hover == 1000 + i as i32 || self.hover == 2000 + i as i32;
+                        if hovered {
+                            g.icon(Icon::Close, x + tw - 13., 26. + dy, 11., muted);
+                        } else if t.progress.loading() {
+                            g.loading_ring(
+                                t.id,
+                                x + tw - 13.,
+                                26. + dy,
+                                10.,
+                                muted,
+                                self.chrome_motion(),
+                            );
+                        }
+                    }
+                    if let Some(prior) = prior_transform {
+                        g.context.SetTransform(&prior);
                     }
                 }
+
                 if right > left
                     && stretch > 0.001
                     && right - left > 24.
@@ -1926,16 +2425,40 @@ impl App {
                         stretch * 25.,
                     )?;
                 }
-                g.icon(Icon::Add, plus + 16., 26., 14., muted);
+                let prior = self.tab_paint_transform(
+                    tab_motion::DRAFT,
+                    rect(plus, add_y, plus + 32., add_y + 28.),
+                );
+                g.icon(Icon::Add, plus + 16., add_y + 14., 14., muted);
+                if let Some(prior) = prior {
+                    g.context.SetTransform(&prior);
+                }
+                g.context.PopAxisAlignedClip();
+                if self.wrap_button.visible() {
+                    let x = layout.toggle_x;
+                    self.wrap_button.paint_at(
+                        self,
+                        rect(x, 12., x + 26., 40.),
+                        if self.visual.on(Visual::WrapRows) {
+                            Icon::WrapRows
+                        } else {
+                            Icon::SingleRow
+                        },
+                    );
+                }
             }
-            g.icon(Icon::Settings, w - 22., 26., 15., muted);
+            if !self.stacked_rail() {
+                g.icon(Icon::Settings, w - 22., 26., 15., muted);
+            }
         }
         if compact || shift.is_some() || origin != 0. {
             g.context
                 .SetTransform(&windows_numerics::Matrix3x2::identity());
         }
+        self.paint_rail_controls(muted);
         self.paint_chrome_lines(ink, muted, wash);
-        self.draw_folder_card(ink);
+        self.paint_departing_tabs(ink, wash);
+        self.paint_incoming_gap(ink);
         self.paint_cycle(ink);
         self.paint_player(ink, wash);
 
@@ -1953,14 +2476,24 @@ impl App {
                 21.,
                 ink,
             );
-            g.panel(rect(x - 5., 65., x + 168., 93.), 7., ground, 1.);
-            g.border(rect(x - 5., 65., x + 168., 93.), 7., hairline, 1.);
+            g.panel(rect(x - 5., 65., x + 168., 93.), 7., wash, 1.);
+            let field_edge = if GetFocus() == self.settings_search.edit {
+                ink
+            } else {
+                hairline
+            };
+            g.border(rect(x - 5., 65., x + 168., 93.), 7., field_edge, 1.);
             g.icon(Icon::Search, x + 11., offset + 79., 12., muted);
-            if self.settings_search.query.is_empty() {
-                g.text("Ctrl+F", rect(x + 126., 65., x + 166., 93.), 10.5, muted);
-            }
             g.icon(Icon::Close, w - 29., 15. + 14. + offset, 14., muted);
             let palette = components::Palette::new(self.preferences.dark);
+            if self.content_right() - self.left() > 500. {
+                self.settings_preview_button().paint_label(
+                    g,
+                    "Hold to preview",
+                    palette,
+                    self.control_state(9821),
+                );
+            }
             self.settings_action_button().paint_menu(
                 g,
                 self.language.text("Actions"),
@@ -2003,15 +2536,27 @@ impl App {
                     },
                 );
             }
-            if !self.settings_search.query.is_empty() {
+            if self.settings_search.active() {
                 self.paint_setting_hits(g, palette, ink, muted);
             } else {
-                g.text(
-                    self.language.text(self.settings_page.title()),
-                    rect(content, 40., right, 85.),
-                    25.,
-                    ink,
+                let page = self.settings_page;
+                let mut path = vec![self.language.text(page.title())];
+                path.extend(
+                    self.expanded_groups
+                        .iter()
+                        .map(|group| self.language.text(group.label())),
                 );
+                let current = path.pop().unwrap();
+                if !path.is_empty() {
+                    g.text(
+                        &path.join("  ›  "),
+                        rect(content, 33., right, 54.),
+                        13.,
+                        muted,
+                    );
+                }
+                g.icon(page.icon(), content + 11., 72., 20., ink);
+                g.text(current, rect(content + 31., 52., right, 92.), 25., ink);
                 self.paint_theme_swatches(ink, muted)?;
                 let layout = self.settings_card();
                 let controls = self.visible_settings();
@@ -2030,24 +2575,67 @@ impl App {
                         ),
                         1.5,
                         muted,
-                        0.7,
+                        self.settings_scrollbar_opacity(),
                     );
                 }
                 for (i, index) in slice.clone().enumerate() {
                     let setting = controls[index];
                     let state = self.control_state(4000 + index as i32);
+                    if self.settings_focus == 4000 + index as i32 {
+                        if let Some(start) = self.settings_search.revealed {
+                            let fade = (1. - start.elapsed().as_secs_f32() / 0.7).max(0.);
+                            if fade > 0. {
+                                g.panel(layout.row(i), components::SMALL_RADIUS, ink, fade * 0.22);
+                            }
+                        }
+                    }
+                    if self.window_choices() && index < 2 {
+                        self.paint_window_choice(&layout, i, index);
+                        continue;
+                    }
                     layout
-                        .with_label_indent(setting.parent().map_or(0, |g| g.ancestors().count()))
+                        .with_icon(
+                            if self
+                                .expanded_groups
+                                .last()
+                                .copied()
+                                .map(setting_controls::Setting::Group)
+                                == Some(setting)
+                            {
+                                Some(Icon::Back)
+                            } else {
+                                setting.icon()
+                            },
+                        )
                         .paint_row(
                             g,
                             i,
-                            setting.display_label(self),
+                            &setting.display_label(self),
                             setting.value(self),
                             state,
                             palette,
                         );
+                    if setting
+                        == setting_controls::Setting::Visual(visual_settings::Item::Intensity)
+                    {
+                        let t = layout.intensity_track(i);
+                        let cy = (t.top + t.bottom) * 0.5;
+                        let v = self.intensity_value();
+                        let cx = t.left + (t.right - t.left) * v as f32 / 100.;
+                        g.panel(rect(t.left, cy - 2., t.right, cy + 2.), 2., muted, 0.35);
+                        if cx > t.left {
+                            g.panel(rect(t.left, cy - 2., cx, cy + 2.), 2., ink, 0.82);
+                        }
+                        g.panel(rect(cx - 6., cy - 6., cx + 6., cy + 6.), 6., ink, 1.);
+                        g.trailing(
+                            &format!("{v}%"),
+                            rect(t.right + 7., t.top, t.right + 42., t.bottom),
+                            12.,
+                            muted,
+                        );
+                    }
                 }
-                if self.settings_page == Page::Keyboard {
+                if self.expanded_groups.last() == Some(&setting_controls::SettingsGroup::Mouse) {
                     let y = layout.bottom(controls.len()) + components::PAD_BLOCK;
                     g.text(
                         "Wheel changes take effect after restart.",
@@ -2093,16 +2681,7 @@ impl App {
                 0x000000,
                 0.045,
             );
-            g.panel(
-                r,
-                14.,
-                if self.preferences.dark {
-                    0x2d2d2d
-                } else {
-                    0xffffff
-                },
-                1.,
-            );
+            g.panel(r, 14., wash, 1.);
             g.border(r, 14., hairline, 1.);
             if self.home_grid_open() {
                 for (index, tile) in self.tile_rects().into_iter().enumerate() {
@@ -2134,10 +2713,12 @@ impl App {
                         if let Some(bitmap) = site.and_then(|t| {
                             self.pages()
                                 .find(|p| p.profile == profile && p.url == t.url)
-                                .and_then(|p| p.icon.as_ref())
+                                .and_then(|p| {
+                                    p.icon.for_pixels((icon.right - icon.left) * self.scale)
+                                })
                                 .or_else(|| self.home_tile_icons.get(&(profile, t.url.clone())))
                         }) {
-                            g.image(bitmap, icon)
+                            g.favicon(bitmap, icon, 1.)
                         } else {
                             g.monogram(&letter, icon, 11., ink)
                         }
@@ -2229,20 +2810,20 @@ impl App {
                 }
             }
         }
-        if self.current().is_none() {
-            g.text(
+        if self.current().is_none() && !self.pinned_start && !self.status.is_empty() {
+            keycaps::label(
+                g,
                 &self.status,
                 rect(self.left() + 35., h / 2., w - 35., h / 2. + 40.),
                 13.,
                 muted,
             );
         }
-        let update_notice = self.update_state.notice();
         // Errors remain visible without adding a permanent toolbar to Search.
         if self.status.starts_with("Error")
             || self.status.starts_with("Page could not load")
             || self.status.starts_with("Address blocked")
-            || update_notice.is_some()
+            || self.status.starts_with("Using the site player")
         {
             g.panel(
                 rect(12., h - 78., self.side_width() - 12., h - 46.),
@@ -2250,15 +2831,25 @@ impl App {
                 wash,
                 0.95,
             );
-            g.text(
-                if self.status.starts_with("Error") {
-                    &self.status
-                } else {
-                    update_notice.unwrap_or(&self.status)
-                },
+            keycaps::label(
+                g,
+                &self.status,
                 rect(20., h - 76., self.side_width() - 20., h - 48.),
                 10.,
                 muted,
+            );
+        }
+        self.paint_side_handle(muted);
+        self.update_button.paint(self);
+        if self.column_fading_in() {
+            // The compositor shows the column over this backdrop until its
+            // fade finishes. The live page already has its final bounds.
+            let x = self.column_origin();
+            g.panel(
+                rect(x, 0., x + self.side_width(), self.height),
+                0.,
+                frame,
+                1.,
             );
         }
         g.end()

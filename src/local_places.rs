@@ -8,12 +8,6 @@ CREATE TRIGGER IF NOT EXISTS first_page_visit AFTER INSERT ON entries
 WHEN NEW.kind='aeris://history' OR NEW.kind GLOB '*/aeris://history' BEGIN
     INSERT OR REPLACE INTO visit_counts(kind,url,count,last) VALUES(NEW.kind,NEW.url,1,unixepoch());
 END;
-CREATE TRIGGER IF NOT EXISTS repeat_page_visit AFTER UPDATE OF rowid ON entries
-WHEN NEW.kind='aeris://history' OR NEW.kind GLOB '*/aeris://history' BEGIN
-    INSERT INTO visit_counts(kind,url,count,last) VALUES(NEW.kind,NEW.url,2,unixepoch())
-        ON CONFLICT(kind,url) DO UPDATE SET count=count+1,last=excluded.last;
-    UPDATE library_revision SET revision=revision+1 WHERE id=1;
-END;
 CREATE TRIGGER IF NOT EXISTS erase_visit_count AFTER DELETE ON entries BEGIN
     DELETE FROM visit_counts WHERE kind=OLD.kind AND url=OLD.url;
 END;";
@@ -62,6 +56,9 @@ fn ranked(
     let mut offers = HashMap::<String, Place>::new();
     while let Some(row) = rows.next()? {
         let mut url: String = row.get(0)?;
+        if crate::navigation::google_verification_home(&url).is_some() {
+            continue;
+        }
         let visited = row.get::<_, String>(2)? == history;
         if visited {
             if let Some(fragment) = url.find('#') {
@@ -226,6 +223,18 @@ pub fn complete(
 mod tests {
     use super::*;
     use crate::library;
+
+    #[test]
+    fn past_google_challenges_do_not_win_address_bar_matches() {
+        let db = library::open(true).unwrap();
+        let stale = "https://www.google.com/sorry/index?continue=orchids&q=old";
+        let results = "https://www.google.com/search?q=orchids";
+        library::save(&db, 1, HIST, results, "Orchids").unwrap();
+        library::save(&db, 1, HIST, stale, "Orchids").unwrap();
+        assert_eq!(matches(&db, 1, 1, "orchids").unwrap(), [results]);
+        assert_eq!(tab_picker_matches(&db, 1, 1, "orchids").unwrap(), [results]);
+        assert!(complete(&db, 1, 1, "google.com/sorry").unwrap().is_none());
+    }
 
     #[test]
     fn visit_counts_decay_breadcrumbs_and_erasure() {

@@ -1,0 +1,4 @@
+html,body{background:#101010!important;overflow:hidden!important;margin:0!important}
+            body * {visibility:hidden!important;pointer-events:none!important}
+            body *:has([data-silune-pip-frame]){transform:none!important;filter:none!important;perspective:none!important;contain:none!important;clip-path:none!important;overflow:visible!important;position:static!important;opacity:1!important}
+            [data-silune-pip-frame]{display:block!important;visibility:visible!important;pointer-events:auto!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;border:0!important;margin:0!important;z-index:2147483647!important}

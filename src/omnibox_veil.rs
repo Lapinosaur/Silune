@@ -6,6 +6,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 impl App {
     pub(crate) fn live_omnibox(&self) -> bool {
         self.field_open
+            && (!self.new_tab_draft() || self.workspace.on(workspace_settings::Item::Floating))
             && !self.editing_address_line()
             && !self.settings_open
             && self.switcher.is_none()
@@ -17,11 +18,20 @@ impl App {
 }
 
 pub unsafe fn create(parent: HWND) -> Result<HWND> {
+    create_layer(parent, w!("AerisOmniboxVeil"), veil_proc, 189)
+}
+
+pub(crate) unsafe fn create_layer(
+    parent: HWND,
+    name: PCWSTR,
+    proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+    opacity: u8,
+) -> Result<HWND> {
     let instance = HINSTANCE(GetModuleHandleW(None)?.0);
     let class = WNDCLASSW {
-        lpfnWndProc: Some(veil_proc),
+        lpfnWndProc: Some(proc),
         hInstance: instance,
-        lpszClassName: w!("AerisOmniboxVeil"),
+        lpszClassName: name,
         hCursor: LoadCursorW(None, IDC_ARROW)?,
         ..Default::default()
     };
@@ -40,7 +50,10 @@ pub unsafe fn create(parent: HWND) -> Result<HWND> {
         Some(instance),
         None,
     )?;
-    SetLayeredWindowAttributes(veil, COLORREF(0), 189, LWA_ALPHA)?;
+    if let Err(error) = SetLayeredWindowAttributes(veil, COLORREF(0), opacity, LWA_ALPHA) {
+        let _ = DestroyWindow(veil);
+        return Err(error);
+    }
     Ok(veil)
 }
 
@@ -95,7 +108,7 @@ unsafe extern "system" fn veil_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         WM_LBUTTONUP if GetCapture() == hwnd => {
             let _ = ReleaseCapture();
             if let Ok(parent) = GetParent(hwnd) {
-                emit(parent, Event::Action(Action::HideEdit));
+                emit(parent, Event::Action(Action::BlurEdit));
             }
             LRESULT(0)
         }

@@ -1,0 +1,83 @@
+/* Install only in browser-owned documents and isolated control roots. */
+:where(:root, :host) {
+    --control-focus: var(--page-accent, Highlight);
+    --control-focus-width: 2px;
+    --control-focus-offset: 2px;
+    --control-disabled-opacity: .55;
+    --menu-radius: 4px;
+    --option-surface: var(--page-surface, light-dark(#fafbf9, #282b29));
+    --option-ink: var(--page-ink, light-dark(#202623, #edf0ed));
+    --option-line: color-mix(in srgb, var(--option-ink) 23%, var(--option-surface));
+    --option-hover: color-mix(in srgb, var(--option-ink) 9%, var(--option-surface));
+    --option-selected: color-mix(in srgb, var(--control-accent, Highlight) 17%, var(--option-surface));
+}
+:where(:focus-visible) {
+    outline: var(--control-focus-width) solid var(--control-focus);
+    outline-offset: var(--control-focus-offset);
+}
+:where(button, select, input):disabled {
+    opacity: var(--control-disabled-opacity);
+    cursor: not-allowed;
+}
+:where(button, summary, select, input.choice-mark):not(:disabled) { cursor: pointer; }
+
+/* Multiple and size>1 selects are inline listboxes. Leave their layout native. */
+select:where(:not([multiple])):where(:not([size]), [size="1"]) {
+    box-sizing: border-box;
+    max-inline-size: 100%;
+    min-block-size: 32px;
+    padding: .32em var(--control-inline, 10px);
+    border: 1px solid var(--option-line);
+    border-radius: var(--menu-radius);
+    font: inherit;
+    color: var(--option-ink);
+    background-color: var(--option-surface);
+}
+@supports (appearance: base-select) {
+    select:where(:not([multiple])):where(:not([size]), [size="1"]),
+    select:where(:not([multiple])):where(:not([size]), [size="1"])::picker(select) {
+        appearance: base-select;
+    }
+    select:where(:not([multiple])):where(:not([size]), [size="1"])::picker(select) {
+        box-sizing: border-box;
+        min-inline-size: anchor-size(width);
+        max-inline-size: calc(100dvw - 12px);
+        max-block-size: min(19rem, 55dvh);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        padding: 4px;
+        margin-block: 3px;
+        border: 1px solid var(--option-line);
+        border-radius: var(--menu-radius);
+        background: var(--option-surface);
+        color: var(--option-ink);
+        box-shadow: 0 6px 20px #0003;
+    }
+    select:where(:not([multiple])):where(:not([size]), [size="1"])::picker-icon { font-size: .78em; }
+    select:where(:not([multiple])):where(:not([size]), [size="1"]) option {
+        display: flex;
+        align-items: center;
+        gap: .55em;
+        min-block-size: 30px;
+        padding: 4px 9px;
+        border-radius: 0;
+        overflow-wrap: anywhere;
+    }
+    select:where(:not([multiple])):where(:not([size]), [size="1"]) option::checkmark { order: 1; margin-inline-start: auto; }
+    select:where(:not([multiple])):where(:not([size]), [size="1"]) option:checked { background-color: var(--option-selected); }
+    select:where(:not([multiple])):where(:not([size]), [size="1"]) option:focus-visible { outline-offset: -2px; }
+    select:where(:not([multiple])):where(:not([size]), [size="1"]) option:disabled { color: GrayText; cursor: not-allowed; }
+    @media (hover: hover) {
+        select:where(:not([multiple])):where(:not([size]), [size="1"]):enabled:hover, select:where(:not([multiple])):where(:not([size]), [size="1"]) option:enabled:hover { background-color: var(--option-hover); }
+    }
+}
+@media (forced-colors: active) {
+    :where(:root, :host) {
+        --option-ink: CanvasText;
+        --option-surface: Canvas;
+        --option-line: ButtonText;
+        --option-selected: Highlight;
+    }
+    select:where(:not([multiple])):where(:not([size]), [size="1"]) option:checked { color: HighlightText; }
+}

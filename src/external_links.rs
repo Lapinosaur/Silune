@@ -5,6 +5,9 @@ use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 const ROUTED_LINK: usize = 0x41524c32;
 const MAX_PACKET: usize = 65_536;
 const MATCH_LINK: usize = 0x41524c31;
+const FIND_INTERNAL: usize = 0x53494c31;
+const JOIN_INTERNAL: usize = 0x53494c32;
+const COMPACT_CARD: usize = 0x53494c33;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     Compact,
@@ -60,10 +63,10 @@ fn signature(key: &ring::hmac::Key, url: &str) -> [u8; 32] {
 }
 // The HWND class is shared across installations. Encrypt delivery with a domain-separated
 // key from the common data folder so an unrelated receiver never sees a browsing address.
-fn route_cipher(db: &Connection) -> Option<ring::aead::LessSafeKey> {
+pub(super) fn delivery_cipher(db: &Connection, domain: &[u8]) -> Option<ring::aead::LessSafeKey> {
     use ring::aead::{LessSafeKey, UnboundKey, AES_256_GCM};
     let key = local_key(db).ok()?;
-    let derived = ring::hmac::sign(&key, b"Aeris route delivery v1");
+    let derived = ring::hmac::sign(&key, domain);
     Some(LessSafeKey::new(
         UnboundKey::new(&AES_256_GCM, derived.as_ref()).ok()?,
     ))
@@ -81,7 +84,7 @@ pub(super) unsafe fn deliver_route(
     if url.len() > MAX_PACKET - 36 || shield::host(url).is_none() {
         return false;
     }
-    let Some(cipher) = route_cipher(db) else {
+    let Some(cipher) = delivery_cipher(db, b"Aeris route delivery v1") else {
         return false;
     };
     let mut nonce = [0; 12];
@@ -104,13 +107,78 @@ pub(super) unsafe fn deliver_route(
     packet.extend_from_slice(&payload);
     send_to_peer(ROUTED_LINK, &packet, skip)
 }
+fn internal_signature(key: &ring::hmac::Key, app: &App, page: &str, join: bool) -> [u8; 32] {
+    signature(
+        key,
+        &format!(
+            "Silune internal tab v1|{}|{}|{join}|{page}",
+            app.spaces.profile, app.spaces.id
+        ),
+    )
+}
+fn compact_signature(key: &ring::hmac::Key, app: &App, hwnd: HWND, command: u8) -> [u8; 32] {
+    signature(
+        key,
+        &format!(
+            "Silune compact card v1|{}|{}|{}|{command}",
+            app.spaces.profile, app.spaces.id, hwnd.0 as usize
+        ),
+    )
+}
+
+pub(crate) unsafe fn compact_peer(app: &App, hwnd: HWND, command: u8) -> bool {
+    if app.private_folder.is_some()
+        || GetDlgItem(Some(hwnd), compact_window::BUTTON_ID as i32).is_err()
+    {
+        return false;
+    }
+    let Ok(key) = local_key(&app.library) else {
+        return false;
+    };
+    let mut packet = [0u8; 33];
+    packet[0] = command;
+    packet[1..].copy_from_slice(&compact_signature(&key, app, hwnd, command));
+    send_to_window(hwnd, COMPACT_CARD, &packet)
+}
+
+pub(crate) unsafe fn internal_peer(app: &App, hwnd: HWND, page: &str, join: bool) -> bool {
+    let Ok(key) = local_key(&app.library) else {
+        return false;
+    };
+    let packet = internal_signature(&key, app, page, join);
+    send_to_window(
+        hwnd,
+        if join { JOIN_INTERNAL } else { FIND_INTERNAL },
+        &packet,
+    )
+}
+
+unsafe fn send_to_window(hwnd: HWND, kind: usize, packet: &[u8]) -> bool {
+    let data = COPYDATASTRUCT {
+        dwData: kind,
+        cbData: packet.len() as u32,
+        lpData: packet.as_ptr() as *mut _,
+    };
+    let mut found = 0;
+    SendMessageTimeoutW(
+        hwnd,
+        WM_COPYDATA,
+        WPARAM(0),
+        LPARAM(&raw const data as isize),
+        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+        150,
+        Some(&mut found),
+    )
+    .0 != 0
+        && found == 1
+}
 fn accept_route(app: &App, packet: &[u8]) -> Option<()> {
     use ring::aead::{Aad, Nonce};
     if !(36..=MAX_PACKET).contains(&packet.len()) || app.quick_window || app.tabs.len() >= 32 {
         return None;
     }
     let mut body = packet[12..].to_vec();
-    let plain = route_cipher(&app.library)?
+    let plain = delivery_cipher(&app.library, b"Aeris route delivery v1")?
         .open_in_place(
             Nonce::try_assume_unique_for_key(&packet[..12]).ok()?,
             Aad::empty(),
@@ -210,7 +278,9 @@ pub unsafe fn receive(data: LPARAM) -> LRESULT {
     if packet.lpData.is_null()
         || !matches!(
             (packet.dwData, packet.cbData as usize),
-            (MATCH_LINK, 32) | (ROUTED_LINK, 36..=MAX_PACKET)
+            (MATCH_LINK | FIND_INTERNAL | JOIN_INTERNAL, 32)
+                | (COMPACT_CARD, 33)
+                | (ROUTED_LINK, 36..=MAX_PACKET)
         )
     {
         return LRESULT(0);
@@ -226,8 +296,59 @@ pub unsafe fn receive(data: LPARAM) -> LRESULT {
         else {
             return false;
         };
+        if packet.dwData == COMPACT_CARD {
+            let command = digest[0];
+            let Some(tab) = app.current().filter(|t| t.profile == app.spaces.profile) else {
+                return false;
+            };
+            let Ok(key) = local_key(&app.library) else {
+                return false;
+            };
+            if !app.quick_window
+                || !matches!(command, 0 | 0x57 | 0x52 | 0x4d | 0x4f)
+                || compact_signature(&key, app, app.hwnd, command) != digest[1..]
+            {
+                return false;
+            }
+            if command != 0 {
+                emit(
+                    app.hwnd,
+                    Event::CompactCard(app.spaces.id, app.spaces.profile, tab.id, command.into()),
+                );
+            }
+            return true;
+        }
         if packet.dwData == ROUTED_LINK {
             return accept_route(app, digest).is_some();
+        }
+        if matches!(packet.dwData, FIND_INTERNAL | JOIN_INTERNAL) {
+            let Ok(key) = local_key(&app.library) else {
+                return false;
+            };
+            let join = packet.dwData == JOIN_INTERNAL;
+            use history_panel::View;
+            let archive =
+                internal_signature(&key, app, View::Archived.peer_key(library::HIST), join)
+                    == digest;
+            let view = if archive {
+                View::Archived
+            } else {
+                View::Visits
+            };
+            let Some(tab) = app.tabs.iter().find(|t| {
+                t.profile == app.spaces.profile
+                    && view.matches(t, app.spaces.store)
+                    && (archive || internal_signature(&key, app, &t.url, join) == digest)
+            }) else {
+                return false;
+            };
+            if join {
+                emit(
+                    app.hwnd,
+                    Event::SelectInternal(app.spaces.id, app.spaces.profile, tab.id, view),
+                );
+            }
+            return true;
         }
         if !read(&app.library, Item::Reuse).unwrap_or(false) {
             return false;

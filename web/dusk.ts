@@ -12,6 +12,7 @@ interface DuskConfig { on: boolean; host: string; known?: boolean; mode: string;
   if (framed && innerWidth * innerHeight < 40 * 40) return;
 
   var doc = document, root = doc.documentElement;
+  var forcedColours = matchMedia('(forced-colors: active)');
   var scheme = matchMedia('(prefers-color-scheme: dark)');
   var host = location.hostname.toLowerCase().replace(/^www\./, '');
   // Search says what it knows of this one site, and only if this is the
@@ -849,6 +850,7 @@ interface DuskConfig { on: boolean; host: string; known?: boolean; mode: string;
   };
 
   var wanted = function () {
+    if (forcedColours.matches) return false;
     if (framed) return config.on && topOn && native === false;
     var chosen = ours() ? config.choice : null;
     if (!config.on || chosen === false) return false;
@@ -1276,6 +1278,7 @@ interface DuskConfig { on: boolean; host: string; known?: boolean; mode: string;
   // A change of look or of settings is taken at once, frame or no frame:
   // a tab in the background gets none until it is shown, and should be
   // right when it is. The measuring after can wait for one.
+  forcedColours.addEventListener('change', function () { apply(); soon(); });
   scheme.addEventListener('change', function () { themed = true; apply(); soon(); });
 
   window.__officeDusk = {

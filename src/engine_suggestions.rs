@@ -155,6 +155,7 @@ pub struct Suggestions {
     pub site: Option<site_search::Site>,
     pub typed_instead: bool,
     places: bool,
+    commands: Vec<omnibox::Destination>,
     tab_ids: Vec<u64>,
     asked: String,
     due: Option<Instant>,
@@ -162,15 +163,31 @@ pub struct Suggestions {
     pub rows: Vec<String>,
 }
 impl Suggestions {
+    pub fn has_commands(&self) -> bool {
+        !self.commands.is_empty()
+    }
+    pub fn only_commands(&self) -> bool {
+        self.has_commands() && self.rows.len() == self.commands.len()
+    }
+    fn append_commands(&mut self, offers: Vec<(String, omnibox::Destination)>) {
+        for (title, destination) in offers {
+            self.rows.push(title);
+            self.commands.push(destination);
+        }
+    }
     pub fn asked_text(&self) -> &str {
         &self.asked
     }
     pub unsafe fn new(hwnd: HWND) -> Result<Self> {
         let list = CreateWindowExW(
-            WS_EX_NOACTIVATE,
+            WS_EX_NOACTIVATE | WS_EX_LAYERED,
             w!("LISTBOX"),
             w!("Search suggestions"),
-            WS_CHILD | WS_BORDER | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
+            WS_CHILD
+                | WINDOW_STYLE(
+                    (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED)
+                        as u32,
+                ),
             0,
             0,
             0,
@@ -180,11 +197,13 @@ impl Suggestions {
             None,
             None,
         )?;
+        suggestion_list::attach(list)?;
         Ok(Self {
             list,
             site: None,
             typed_instead: false,
             places: false,
+            commands: vec![],
             tab_ids: vec![],
             asked: String::new(),
             due: None,
@@ -197,6 +216,7 @@ impl Suggestions {
         self.typed_instead = false;
         self.places = false;
         self.tab_ids.clear();
+        self.commands.clear();
         self.asked.clear();
         self.due = None;
         self.rows.clear();
@@ -271,15 +291,20 @@ impl App {
         let rows = {
             let mut stmt = self
                 .library
-                .prepare("SELECT url FROM entries WHERE kind=? ORDER BY rowid DESC LIMIT 3")
+                .prepare("SELECT url FROM entries WHERE kind=? ORDER BY rowid DESC")
                 .map_err(spaces::database_error)?;
             let found = stmt
                 .query_map(
                     [library::namespace(self.spaces.store, library::HIST)],
-                    |r| r.get(0),
+                    |r| r.get::<_, String>(0),
                 )
                 .map_err(spaces::database_error)?;
             found
+                .filter(|row| {
+                    !row.as_ref()
+                        .is_ok_and(|url| navigation::google_verification_home(url).is_some())
+                })
+                .take(3)
                 .collect::<rusqlite::Result<Vec<String>>>()
                 .map_err(spaces::database_error)?
         };
@@ -291,6 +316,7 @@ impl App {
         self.suggestions.asked = text.into();
         self.suggestions.places = true;
         self.suggestions.rows = rows;
+        self.suggestions.append_commands(self.command_offers(text));
         self.fill_suggestion_list(self.browser_options.get().top_suggestion && !text.is_empty());
     }
     pub(crate) unsafe fn show_floating_tab_offers(
@@ -334,6 +360,19 @@ impl App {
         self.fill_suggestion_list(true);
         Ok(())
     }
+    pub(crate) unsafe fn offer_address_commands(
+        &mut self,
+        text: &str,
+        offers: Vec<(String, omnibox::Destination)>,
+    ) {
+        self.suggestions.clear();
+        self.suggestions.asked = text.into();
+        if self.browser_options.get().suggest && self.private_folder.is_none() && eligible(text) {
+            self.suggestions.queue(self.hwnd, text);
+        }
+        self.suggestions.append_commands(offers);
+        self.fill_suggestion_list(false);
+    }
     unsafe fn fill_suggestion_list(&mut self, select_first: bool) {
         SendMessageW(self.suggestions.list, LB_RESETCONTENT, None, None);
         for url in &self.suggestions.rows {
@@ -362,9 +401,13 @@ impl App {
         let state = &self.suggestions;
         if state.rows.is_empty()
             || !self.field_open
-            || (self.private_folder.is_some() && state.site.is_none() && state.tab_ids.is_empty())
+            || (self.private_folder.is_some()
+                && !state.has_commands()
+                && state.site.is_none()
+                && state.tab_ids.is_empty())
             || self.name_target.is_some()
-            || !(state.places
+            || !(state.has_commands()
+                || state.places
                 || state.site.is_some()
                 || !state.tab_ids.is_empty()
                 || self.browser_options.get().suggest
@@ -375,22 +418,21 @@ impl App {
             let _ = ShowWindow(state.list, SW_HIDE);
             return;
         }
-        let mut r = RECT::default();
-        if GetWindowRect(self.edit, &mut r).is_err() {
-            return;
-        }
-        let mut pt = POINT {
-            x: r.left,
-            y: r.bottom,
+        let field = self.field_rect();
+        let px = |n: f32| (n * self.scale).round() as i32;
+        let row = px(32.).max(1);
+        let gap = px(4.);
+        let below = px(self.height - field.bottom) - gap;
+        let above = px(field.top) - gap;
+        let wanted = row * state.rows.len() as i32;
+        let flip = wanted > below && above > below;
+        let available = if flip { above } else { below };
+        let height = wanted.min((available / row).max(1) * row);
+        let y = if flip {
+            px(field.top) - gap - height
+        } else {
+            px(field.bottom) + gap
         };
-        let _ = ScreenToClient(self.hwnd, &mut pt);
-        let mut width = r.right - r.left;
-        if let Some(line) = self.address_line().filter(|_| self.editing_address_line()) {
-            pt.x = (line.left * self.scale).round() as i32;
-            pt.y = (line.bottom * self.scale).round() as i32;
-            width = ((line.right - line.left) * self.scale).round() as i32;
-        }
-        let row = (24. * self.scale) as i32;
         SendMessageW(
             state.list,
             WM_SETFONT,
@@ -406,10 +448,10 @@ impl App {
         let _ = SetWindowPos(
             state.list,
             Some(HWND_TOP),
-            pt.x,
-            pt.y + (4. * self.scale) as i32,
-            width,
-            row * state.rows.len() as i32 + 3,
+            px(field.left),
+            y,
+            px(field.right) - px(field.left),
+            height,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
@@ -427,7 +469,10 @@ impl App {
             && self.field_open
             && self.name_target.is_none()
             && field_text(self.edit) == self.suggestions.asked;
-        if !(eligible || self.suggestions.asked.is_empty() && self.recent_places_allowed()) {
+        if !(eligible
+            || self.suggestions.has_commands()
+            || self.suggestions.asked.is_empty() && self.recent_places_allowed())
+        {
             self.suggestions.clear();
         }
         let s = &mut self.suggestions;
@@ -439,7 +484,16 @@ impl App {
                         && s.asked == reply.text
                         && self.preferences.engine.name == reply.engine
                     {
+                        // A reply may arrive after the user has highlighted a local command.
+                        let old_start = s.rows.len() - s.commands.len();
+                        let selected = SendMessageW(s.list, LB_GETCURSEL, None, None).0;
+                        let selected_command = usize::try_from(selected)
+                            .ok()
+                            .and_then(|n| n.checked_sub(old_start));
+                        let command_titles = s.rows.split_off(old_start);
+                        let search_count = reply.rows.len();
                         s.rows = reply.rows;
+                        s.rows.extend(command_titles);
                         SendMessageW(s.list, LB_RESETCONTENT, None, None);
                         for row in &s.rows {
                             SendMessageW(
@@ -449,9 +503,16 @@ impl App {
                                 Some(LPARAM(wide(row).as_ptr() as isize)),
                             );
                         }
-                        if self.browser_options.get().top_suggestion
+                        if let Some(i) = selected_command {
+                            SendMessageW(
+                                s.list,
+                                LB_SETCURSEL,
+                                Some(WPARAM(search_count + i)),
+                                None,
+                            );
+                        } else if self.browser_options.get().top_suggestion
                             && !s.typed_instead
-                            && !s.rows.is_empty()
+                            && search_count > 0
                         {
                             s.step(true);
                         }
@@ -484,6 +545,28 @@ impl App {
         self.show_suggestions();
     }
     pub(crate) unsafe fn use_suggestion(&mut self) -> Result<()> {
+        if self.suggestions.has_commands() {
+            let selected = SendMessageW(self.suggestions.list, LB_GETCURSEL, None, None).0;
+            let command_start = self.suggestions.rows.len() - self.suggestions.commands.len();
+            if let Some(index) = usize::try_from(selected)
+                .ok()
+                .and_then(|n| n.checked_sub(command_start))
+            {
+                if self.field_open
+                    && !self.preferences.input.disable_commands.get()
+                    && self.suggestion_input_matches(&field_text(self.edit))
+                {
+                    if let Some(target) = std::mem::take(&mut self.suggestions.commands)
+                        .into_iter()
+                        .nth(index)
+                    {
+                        self.suggestions.clear();
+                        self.run_address_destination(target)?;
+                    }
+                }
+                return Ok(());
+            }
+        }
         if self.suggestions.site.is_some() {
             return self.select_search_site();
         }

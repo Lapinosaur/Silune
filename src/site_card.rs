@@ -58,7 +58,7 @@ impl App {
         let Some(host) = dusk_host(&tab.url) else {
             return Ok(());
         };
-        let items = ["Automatic", "Darken this site", "Keep original colours"];
+        let items = ["Automatic", "Darken this site", "Use site colours"];
         let current = self.site_dusk_choice(tab.profile, &host)?;
         let Some(index) = self.choose(
             x,
@@ -173,53 +173,99 @@ impl App {
         let mut muted = BOOL(0);
         audio.IsMuted(&mut muted)?;
         let percent = (self.site_zoom_factor()? * 100.0).round() as i32;
-        let copy = format!(
-            "Copy {} address · {}",
-            if url.starts_with("https:") {
-                "HTTPS"
-            } else {
-                "HTTP"
-            },
-            glance::site(&url)
-        );
-        let zoom = format!("Page zoom · {percent}%");
-        let exempt = self
-            .shield_exceptions
-            .borrow()
-            .contains(&(profile, host.clone()));
-        let shield = if exempt {
-            "Enable blocking on this site"
-        } else {
-            "Disable blocking on this site"
-        };
+        let zoom = format!("Zoom\t{percent}%");
+        let protection = format!("Site protection\t{}", self.protection_summary());
         let mute = if muted.as_bool() {
             "Unmute tab"
         } else {
             "Mute tab"
         };
         let keep_awake = self.site_keeps_awake(profile, &host)?;
+        let row = |id, label, glyph, group, help| menu_appearance::Command {
+            help,
+            ..menu_appearance::Command::new(id, label, glyph, group)
+        };
         let mut rows = vec![
-            copy.as_str(),
-            "Print page…",
-            &zoom,
-            mute,
-            shield,
-            "Site permissions…",
-            if keep_awake {
-                "Allow this site to sleep"
-            } else {
-                "Keep this site awake"
-            },
-            if self.developer_site() {
-                "Disable Developer Mode on this site"
-            } else {
-                "Enable Developer Mode on this site"
-            },
+            row(
+                1,
+                "Copy address",
+                0xe8c8,
+                "Page",
+                format!("Copy the full address of this page on {host}."),
+            ),
+            row(
+                2,
+                "Print page…",
+                0xe749,
+                "Page",
+                "Open the Windows print dialog.".into(),
+            ),
+            row(
+                3,
+                &zoom,
+                0xe8a3,
+                "Page",
+                format!("This page is currently shown at {percent}%."),
+            ),
+            row(
+                4,
+                mute,
+                if muted.as_bool() { 0xe767 } else { 0xe74f },
+                "Page",
+                if muted.as_bool() {
+                    "Restore sound in this tab.".into()
+                } else {
+                    "Silence audio in this tab.".into()
+                },
+            ),
+            row(
+                5,
+                &protection,
+                0xea18,
+                "Privacy",
+                format!("Manage ads, trackers and pop-ups on {host}."),
+            ),
+            row(
+                6,
+                "Site permissions…",
+                0xe72e,
+                "Privacy",
+                format!("Review access to the camera, microphone and other permissions on {host}."),
+            ),
+            row(
+                7,
+                if keep_awake {
+                    "Sleep exceptions\u{2026}"
+                } else {
+                    "Keep tabs awake"
+                },
+                0xe945,
+                "Site",
+                format!("Change whether inactive tabs from {host} can sleep."),
+            ),
+            row(
+                8,
+                if self.developer_site() {
+                    "Turn off developer tools"
+                } else {
+                    "Turn on developer tools"
+                },
+                0xe943,
+                "Site",
+                "Change developer controls for this site.".into(),
+            ),
         ];
+        rows[6].enabled = self.private_folder.is_none();
         if self.preferences.dark && self.visual.on(visual_settings::Item::DarkenPages) {
-            rows.push("Site darkening…");
+            rows.push(row(
+                9,
+                "Site appearance…",
+                0xe790,
+                "Site",
+                "Choose automatic, dark or original site colours.".into(),
+            ));
         }
-        match self.choose(x, y, rows.into_iter(), "")? {
+        match self.show_commands(x, y, &rows)? {
             Some(0) => copy_address(self.hwnd, &url)?,
             Some(1) => web
                 .cast::<ICoreWebView2_16>()?
@@ -246,12 +292,18 @@ impl App {
                     }
                 }
             }
-            Some(3) => audio.SetIsMuted(!muted.as_bool())?,
-            Some(4) => self.toggle_site_blocking()?,
+            Some(3) => {
+                if let Some(tab) = self.current() {
+                    tab.set_muted(!muted.as_bool())?;
+                }
+            }
+            Some(4) => self.protection_menu(x, y)?,
             Some(5) => self.site_permissions(x, y)?,
             Some(8) => self.choose_site_dusk(x, y)?,
             Some(7) => self.developer_action(developer_mode::Command::ToggleSite)?,
-            Some(6) => self.toggle_awake(profile, &host, keep_awake)?,
+            Some(6) if self.private_folder.is_some() => {}
+            Some(6) if keep_awake => self.manage_sleep_exceptions()?,
+            Some(6) => self.choose_sleep_scope(profile, Some(&host))?,
             _ => {}
         }
         Ok(())

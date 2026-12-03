@@ -142,8 +142,10 @@ impl App {
             self.apply_spaces_mode()?;
             self.layout();
         }
-        self.sync_pins()?;
-        self.refresh_pin_links()?;
+        if !self.quick_window {
+            self.sync_pins()?;
+            self.refresh_pin_links()?;
+        }
         self.load_home_tiles()?;
         self.sync_shapes()?;
         if self.load_hidden_items()? {
@@ -174,17 +176,22 @@ impl App {
         if revision != self.library_revision {
             let panels: Vec<_> = self
                 .pages()
-                .filter(|t| library::panel(&t.url))
+                .filter(|t| library::panel(&t.url) && t.url != welcome::PAGE)
                 .map(|t| t.id)
                 .collect();
             for id in panels {
-                self.navigate_tab(id)?;
+                if self.pages().any(|t| t.id == id && t.url == library::HIST) {
+                    self.refresh_history(id)?;
+                } else {
+                    self.navigate_tab(id)?;
+                }
             }
             self.library_revision = revision;
         }
         if self.settings_open && self.settings_page == Page::Extensions {
             self.refresh_extensions()?;
         }
+        self.default_provider_cache.set(None);
         self.data_version = version;
         self.invalidate();
         Ok(())

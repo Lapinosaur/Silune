@@ -1,6 +1,41 @@
 pub const HOME: &str = "aeris://start";
 pub const DEMO_URL: &str = "aeris://scroll";
 
+/// A Google verification URL belongs to one navigation. Its query can contain
+/// a short-lived challenge token and the address of the user's original search.
+pub(crate) fn google_verification_home(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (authority, path) = rest.split_once('/')?;
+    if !scheme.eq_ignore_ascii_case("https")
+        || !matches!(
+            path.split(['?', '#']).next()?,
+            "sorry" | "sorry/" | "sorry/index" | "sorry/index/"
+        )
+    {
+        return None;
+    }
+    let host = authority
+        .strip_suffix(":443")
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    matches!(
+        host,
+        "google.com"
+            | "google.fr"
+            | "google.co.uk"
+            | "google.de"
+            | "google.es"
+            | "google.it"
+            | "google.ca"
+            | "google.be"
+            | "google.ch"
+            | "google.com.au"
+            | "google.co.jp"
+    )
+    .then(|| &url[..url.len() - path.len()])
+}
+
 pub fn allowed(url: &str) -> bool {
     let url = url.to_ascii_lowercase();
     url.starts_with("https://") || url.starts_with("http://") || url == "about:blank"
@@ -107,6 +142,26 @@ mod tests {
         ] {
             assert!(resolve(value).is_none(), "{value}");
             assert!(!allowed(value));
+        }
+    }
+
+    #[test]
+    fn only_dedicated_google_verification_pages_are_transient() {
+        assert_eq!(
+            super::google_verification_home(
+                "https://www.google.fr/sorry/index?continue=https%3A&q=temporary"
+            ),
+            Some("https://www.google.fr/")
+        );
+        for url in [
+            "https://google.com/search?q=sorry",
+            "https://google.com/sorry-news",
+            "https://google.com.example.org/sorry/index",
+            "https://google.com@example.org/sorry",
+            "https://accounts.google.com/sorry",
+            "https://example.org/?next=google.com/sorry",
+        ] {
+            assert_eq!(super::google_verification_home(url), None);
         }
     }
 }

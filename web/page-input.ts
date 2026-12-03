@@ -72,7 +72,7 @@
                 .some(
                     (node) =>
                         node instanceof HTMLElement &&
-                        (node.isContentEditable || node.matches('input,textarea,select,[role=textbox]')),
+                        (node.isContentEditable || node.matches('input,textarea,select,[role=textbox],[role=combobox],[role=listbox],[role=menu]')),
                 )
         )
             return;

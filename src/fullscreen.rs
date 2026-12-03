@@ -33,7 +33,10 @@ impl App {
         )
         .ok()?;
         let area = monitor.rcMonitor;
-        let style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
+        // The placement owns minimized/maximized state. Reapplying WS_MAXIMIZE
+        // after SW_RESTORE would clamp the borderless client to the work area.
+        let style =
+            GetWindowLongPtrW(self.hwnd, GWL_STYLE) & !((WS_MAXIMIZE | WS_MINIMIZE).0 as isize);
         self.presentation = Some(Presentation {
             placement,
             style,
@@ -205,6 +208,7 @@ impl App {
                 None,
                 None,
             )?;
+            native_bubbles::attach(hint, native_bubbles::Role::Hint);
             let _ = ShowWindow(hint, SW_SHOWNOACTIVATE);
             self.fullscreen_reminder = Some((hint, Instant::now()));
             SetTimer(Some(self.hwnd), 81, 1800, None);

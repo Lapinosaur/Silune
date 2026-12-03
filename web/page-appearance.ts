@@ -22,31 +22,63 @@
             (!rgb && !hasDarkScheme)
         ) {
             rules.push(
-                'html { background: white; filter: invert(.92) hue-rotate(180deg) !important; } img, video, canvas, svg image, iframe { filter: invert(1) hue-rotate(180deg); }',
+                '@media (forced-colors: none) { html { background: white; filter: invert(.92) hue-rotate(180deg) !important; } img, video, canvas, svg image, iframe { filter: invert(1) hue-rotate(180deg); } }',
             );
         }
     }
     if (FADE) {
-        const thumb = '(prefers-color-scheme: dark)';
-        const active = matchMedia(thumb).matches ? '#ffffff78' : '#00000070';
-        rules.push(
-            ':where(html,body,*) { scrollbar-width: thin; scrollbar-color: transparent transparent; } html[data-aeris-scrolling],html[data-aeris-scrolling] * { scrollbar-color: ' +
-                active +
-                ' transparent; }',
-        );
-        let timer;
-        const scroll = () => {
-            root.setAttribute('data-aeris-scrolling', '');
-            clearTimeout(timer);
-            timer = setTimeout(() => root.removeAttribute('data-aeris-scrolling'), 700);
+        const marker = 'data-aeris-scrolling';
+        const transparent = 'transparent transparent';
+        rules.push(`
+            @media (forced-colors: none) {
+                :where(*) { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+                [${marker}] { scrollbar-color: #00000070 transparent; }
+                @media (prefers-color-scheme: dark) {
+                    [${marker}] { scrollbar-color: #ffffff78 transparent; }
+                }
+            }
+        `);
+        const active = new Map<Element, { timeout: number; animation?: Animation }>();
+        const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+        const forcedColors = matchMedia('(forced-colors: active)');
+        const scroll = (event: Event) => {
+            const target = event.target === document ? root : event.target;
+            if (!(target instanceof Element) || forcedColors.matches) return;
+            const prior = active.get(target);
+            if (prior) {
+                clearTimeout(prior.timeout);
+                prior.animation?.cancel();
+            } else {
+                target.setAttribute(marker, '');
+            }
+            const state = { timeout: 0, animation: undefined as Animation | undefined };
+            const finish = () => {
+                if (active.get(target) !== state) return;
+                target.removeAttribute(marker);
+                active.delete(target);
+            };
+            state.timeout = window.setTimeout(() => {
+                if (reduceMotion.matches || forcedColors.matches || !target.isConnected) {
+                    finish();
+                    return;
+                }
+                const color = getComputedStyle(target).scrollbarColor;
+                state.animation = target.animate([{ scrollbarColor: color }, { scrollbarColor: transparent }], 160);
+                state.animation.onfinish = finish;
+            }, 700);
+            active.set(target, state);
         };
         document.addEventListener('scroll', scroll, { capture: true, passive: true });
         style.addEventListener(
             'aeris-dispose',
             () => {
-                clearTimeout(timer);
                 document.removeEventListener('scroll', scroll, true);
-                root.removeAttribute('data-aeris-scrolling');
+                for (const [target, state] of active) {
+                    clearTimeout(state.timeout);
+                    state.animation?.cancel();
+                    target.removeAttribute(marker);
+                }
+                active.clear();
             },
             { once: true },
         );

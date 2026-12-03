@@ -29,7 +29,8 @@ impl App {
         };
         let literal =
             serde_json::to_string(&token).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
-        let script = include_str!("../target/web/back-swipe.js").replace("SWIPE_TARGET", &literal);
+        let script = crate::browser::with_hint_style(include_str!("../target/web/back-swipe.js"))
+            .replace("SWIPE_TARGET", &literal);
         web.ExecuteScript(PCWSTR(wide(&script).as_ptr()), None)
     }
     pub(crate) unsafe fn finish_back_swipe(&mut self, id: u64, token: &str) -> Result<()> {
@@ -50,15 +51,29 @@ impl App {
             return Ok(());
         }
         let previous = self
+            .split
+            .filter(|pair| pair.contains(&id))
+            .and_then(|pair| pair.into_iter().find(|partner| *partner != id))
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .filter(|tab| tab.id != id)
+                    .filter_map(|tab| self.workspace.recency(tab.id).map(|rank| (rank, tab.id)))
+                    .max()
+                    .map(|(_, id)| id)
+            })
+            .unwrap_or(opener);
+        self.close_tab(id)?;
+        if let Some(index) = self
             .tabs
             .iter()
-            .filter(|t| t.id != id)
-            .max_by_key(|t| self.workspace.recency(t.id))
-            .filter(|t| self.workspace.recency(t.id).is_some())
-            .map_or(opener, |t| t.id);
-        self.close_tab(id)?;
-        if let Some(index) = self.tabs.iter().position(|t| t.id == previous) {
+            .position(|t| t.id == previous)
+            .filter(|i| *i != self.active)
+        {
             self.action(Action::Select(index))?;
+            if self.just_remembered(id) {
+                self.arm_close_undo()?;
+            }
         }
         Ok(())
     }

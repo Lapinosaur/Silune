@@ -7,64 +7,109 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Deck {
     pub tabs: Vec<Tab>,
     pub panel: Option<Tab>,
+    pub assistants: Vec<Tab>,
     active: usize,
-    split: Option<[u64; 2]>,
+    pub(crate) split: Option<[u64; 2]>,
     ratio: f32,
     folded: BTreeSet<String>,
 }
 impl Deck {
+    pub(crate) fn in_split(&self, id: u64) -> bool {
+        self.split.is_some_and(|pair| pair.contains(&id))
+    }
+
+    fn take_tab(&mut self, index: usize) -> Tab {
+        let tab = self.tabs.remove(index);
+        if index < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        if self.in_split(tab.id) {
+            self.split = None;
+        }
+        tab
+    }
+
+    pub(crate) fn remove_transferred(&mut self, id: u64) {
+        if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+            self.take_tab(index);
+        }
+    }
+
+    pub(crate) fn retire(
+        &mut self,
+        index: usize,
+        persist: impl FnOnce(&Tab, &Value) -> rusqlite::Result<()>,
+    ) -> rusqlite::Result<()> {
+        let (active, split) = (self.active, self.split);
+        let tab = self.take_tab(index);
+        if let Err(error) = persist(&tab, &self.snapshot()) {
+            self.tabs.insert(index, tab);
+            self.active = active;
+            self.split = split;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn close(&mut self, id: u64) {
+        self.assistants.retain(|t| t.id != id);
         if self.panel.as_ref().is_some_and(|p| p.id == id) {
             self.panel = None;
             return;
         }
-        if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
-            self.tabs.remove(i);
-            if self.split.is_some_and(|p| p.contains(&id)) {
-                self.split = None;
-            }
-            if i < self.active {
-                self.active -= 1;
-            }
-            self.active = self.active.min(self.tabs.len().saturating_sub(1));
-        }
+        self.remove_transferred(id);
     }
     pub fn pages(&self) -> impl Iterator<Item = &Tab> {
-        self.tabs.iter().chain(self.panel.iter())
+        self.tabs
+            .iter()
+            .chain(self.panel.iter())
+            .chain(self.assistants.iter())
     }
     pub fn pages_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
-        self.tabs.iter_mut().chain(self.panel.iter_mut())
+        self.tabs
+            .iter_mut()
+            .chain(self.panel.iter_mut())
+            .chain(self.assistants.iter_mut())
     }
     pub fn snapshot(&self) -> Value {
         snapshot(
-            &self.tabs,
+            self.tabs.iter(),
             self.active,
             self.panel.as_ref(),
+            &self.assistants,
             self.split,
             self.ratio,
             &self.folded,
         )
     }
 }
-pub fn snapshot(
-    tabs: &[Tab],
+pub fn snapshot<'a>(
+    tabs: impl Iterator<Item = &'a Tab> + Clone,
     active: usize,
     panel: Option<&Tab>,
+    assistants: &[Tab],
     split: Option<[u64; 2]>,
     ratio: f32,
     folded: &BTreeSet<String>,
 ) -> Value {
     let tabs_json: Vec<_> = tabs
-        .iter()
-        .map(|t| json!({"url":session::safe_url(&t.url),"title":t.title,"named":t.named,"pinned":t.pinned,"pin_id":t.pin_id,"twin":t.twin.as_ref().map(crate::twins::Twin::snapshot),"group":t.group,"touched":t.rest.touched()}))
+        .clone()
+        .map(|t| {
+            let url = if t.selected_file() { &t.url } else { session::restored_url(&t.url) };
+            let title = if t.named || url == t.url { &t.title } else { url };
+            let mut entry = json!({"url":url,"title":title,"named":t.named,"pinned":t.pinned,"pin_id":t.pin_id,"twin":t.twin.as_ref().map(crate::twins::Twin::snapshot),"group":t.group,"touched":t.rest.touched(),"last_viewed":t.rest.last_viewed.get()});
+            if t.selected_file() { entry["local_file"] = true.into(); }
+            entry
+        })
         .collect();
     let pair = split.and_then(|[a, b]| {
         Some([
-            tabs.iter().position(|t| t.id == a)?,
-            tabs.iter().position(|t| t.id == b)?,
+            tabs.clone().position(|t| t.id == a)?,
+            tabs.clone().position(|t| t.id == b)?,
         ])
     });
-    json!({"tabs":tabs_json,"active":active,"side_panel":panel.map(|p|session::safe_url(&p.url)),"split":pair,"split_ratio":ratio,"folded":folded})
+    json!({"assistant_tabs":assistants.iter().filter(|t|t.assistant.is_some()).map(|t|session::restored_url(&t.url)).collect::<Vec<_>>(),"tabs":tabs_json,"active":active,"side_panel":panel.map(|p|session::restored_url(&p.url)),"split":pair,"split_ratio":ratio,"folded":folded})
 }
 
 pub struct Spaces {
@@ -91,35 +136,63 @@ impl Default for Spaces {
         }
     }
 }
-fn move_space(
+pub(crate) const PROFILE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS profile_positions(profile INTEGER PRIMARY KEY, position INTEGER NOT NULL);
+CREATE VIEW IF NOT EXISTS ordered_profiles AS
+    SELECT p.id, p.name, COALESCE(o.position, 9223372036854775807) AS position,
+        COALESCE((SELECT s.id FROM recent_space r JOIN spaces s ON s.id=r.space AND s.profile=r.profile WHERE r.profile=p.id),
+                 (SELECT MIN(id) FROM spaces WHERE profile=p.id)) AS space
+    FROM profiles p LEFT JOIN profile_positions o ON o.profile=p.id;
+CREATE TRIGGER IF NOT EXISTS forget_profile_position AFTER DELETE ON profiles BEGIN
+    DELETE FROM profile_positions WHERE profile=OLD.id;
+END;";
+
+fn move_item(
     db: &mut rusqlite::Connection,
-    profile: i64,
+    space_profile: Option<i64>,
     id: i64,
     right: bool,
 ) -> rusqlite::Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let mut spaces = {
-        let mut query =
-            tx.prepare("SELECT id FROM ordered_spaces WHERE profile=? ORDER BY position,id")?;
-        let rows = query.query_map([profile], |row| row.get::<_, i64>(0))?;
+    let (list, save) = if space_profile.is_some() {
+        (
+            "SELECT id FROM ordered_spaces WHERE profile=? ORDER BY position,id",
+            "INSERT OR REPLACE INTO space_positions(space,position) VALUES(?,?)",
+        )
+    } else {
+        (
+            "SELECT id FROM ordered_profiles WHERE space IS NOT NULL ORDER BY position,id",
+            "INSERT OR REPLACE INTO profile_positions(profile,position) VALUES(?,?)",
+        )
+    };
+    let mut items = {
+        let mut query = tx.prepare(list)?;
+        let rows = query.query_map(rusqlite::params_from_iter(space_profile), |row| {
+            row.get::<_, i64>(0)
+        })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    if let Some(index) = spaces.iter().position(|&space| space == id) {
+    if let Some(index) = items.iter().position(|&item| item == id) {
         let next = if right {
             index.checked_add(1)
         } else {
             index.checked_sub(1)
         };
-        if let Some(next) = next.filter(|n| *n < spaces.len()) {
-            spaces.swap(index, next);
-            let mut save =
-                tx.prepare("INSERT OR REPLACE INTO space_positions(space,position) VALUES(?,?)")?;
-            for (position, id) in spaces.into_iter().enumerate() {
+        if let Some(next) = next.filter(|n| *n < items.len()) {
+            items.swap(index, next);
+            let mut save = tx.prepare(save)?;
+            for (position, id) in items.into_iter().enumerate() {
                 save.execute(params![id, position])?;
             }
         }
     }
     tx.commit()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ProfileChoice {
+    Number(usize),
+    Next,
+    Previous,
 }
 
 pub fn database_error(e: rusqlite::Error) -> Error {
@@ -131,11 +204,13 @@ pub enum NameTarget {
     Subscription(opt_in::List),
     RenameTab(u64),
     RouteHost,
+    AwakeHost(i64, bool),
     PinFolder(u64),
-    ThemeNumber(visual_settings::Item),
+    PinSelection(i64, Vec<u64>),
     Space,
     Profile,
     Group(u64),
+    GroupSelection(i64, Vec<u64>),
     RenameSpace,
     RenameProfile,
     RenameGroup(u64),
@@ -192,6 +267,9 @@ impl App {
             }
             return Ok(());
         }
+        if let NameTarget::AwakeHost(profile, children) = target {
+            return self.add_sleep_exception(profile, children, text);
+        }
         if matches!(target, NameTarget::RouteHost) {
             return self.edit_route(text);
         }
@@ -223,9 +301,6 @@ impl App {
         if let NameTarget::Subscription(list) = target {
             return self.confirm_subscription(list, text);
         }
-        if let NameTarget::ThemeNumber(item) = target {
-            return self.set_theme_number(item, text);
-        }
         if matches!(target, NameTarget::StoreExtension) {
             return self.store_package(text);
         }
@@ -252,16 +327,21 @@ impl App {
             ));
         }
         match target {
+            NameTarget::PinSelection(space, ids) => {
+                if space == self.spaces.id {
+                    self.move_selected_pins(&ids, None, Some(name))?;
+                }
+            }
             NameTarget::PinFolder(id) => return self.create_pin_folder(id, name),
             NameTarget::SearchKeyword
             | NameTarget::CustomSuggestions
             | NameTarget::CustomEngine(_)
             | NameTarget::SearchTemplate(_)
             | NameTarget::RenameTab(_)
+            | NameTarget::AwakeHost(..)
             | NameTarget::RouteHost
             | NameTarget::VaultSite(_)
             | NameTarget::Subscription(_)
-            | NameTarget::ThemeNumber(_)
             | NameTarget::StoreExtension
             | NameTarget::SiteAccess(_)
             | NameTarget::EditSites(_) => {
@@ -316,13 +396,20 @@ impl App {
                     .map_err(database_error)?;
                 self.spaces.profile_name = name.into();
             }
+            NameTarget::GroupSelection(space, ids) => {
+                if self.spaces.id == space {
+                    self.group_selected_tabs(&ids, name)?;
+                }
+            }
             NameTarget::Group(id) => {
                 if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                    let before = self.group_state();
                     self.set_pin(i, false)?;
                     let t = &mut self.tabs[i];
                     t.group = Some(name.into());
 
                     self.spaces.folded.remove(name);
+                    self.remember_group_move(before)?;
                 }
             }
             NameTarget::RenameGroup(id) => {
@@ -407,9 +494,9 @@ impl App {
             return Ok(());
         }
         let sql = if profiles {
-            "SELECT COALESCE((SELECT s.id FROM spaces s JOIN recent_space r ON s.id=r.space AND s.profile=r.profile WHERE r.profile=p.id),(SELECT MIN(id) FROM spaces WHERE profile=p.id)),p.name FROM profiles p ORDER BY p.id"
+            "SELECT space,name,id FROM ordered_profiles WHERE space IS NOT NULL ORDER BY position,id"
         } else {
-            "SELECT id,name FROM ordered_spaces WHERE profile=? ORDER BY position,id"
+            "SELECT id,name,id FROM ordered_spaces WHERE profile=? ORDER BY position,id"
         };
         let mut query = self.library.prepare(sql).map_err(database_error)?;
         let mut rows = if profiles {
@@ -423,6 +510,7 @@ impl App {
             items.push((
                 row.get::<_, i64>(0).map_err(database_error)?,
                 row.get::<_, String>(1).map_err(database_error)?,
+                row.get::<_, i64>(2).map_err(database_error)?,
             ));
         }
         drop(rows);
@@ -438,11 +526,25 @@ impl App {
         };
         use components::MenuItem;
         let mut commands = vec![MenuItem::new(create), MenuItem::new(rename)];
+        let current_id = if profiles {
+            self.spaces.profile
+        } else {
+            self.spaces.id
+        };
+        if profiles {
+            if let Some(index) = items.iter().position(|(_, _, id)| *id == current_id) {
+                let mut earlier = MenuItem::new("Move profile up");
+                earlier.enabled = index > 0;
+                let mut later = MenuItem::new("Move profile down");
+                later.enabled = index + 1 < items.len();
+                commands.extend([earlier, later]);
+            }
+        }
         if !profiles {
             commands.extend(
                 ["New space with separate sign-ins…", "Colour…", "Icon…"].map(MenuItem::new),
             );
-            if let Some(index) = items.iter().position(|(id, _)| *id == self.spaces.id) {
+            if let Some(index) = items.iter().position(|(_, _, id)| *id == current_id) {
                 if index > 0 {
                     commands.push(MenuItem::new("Move Left"));
                 }
@@ -467,16 +569,16 @@ impl App {
         }
         let options = items
             .iter()
-            .map(|(id, name)| {
+            .map(|(_, name, id)| {
                 let mut item = MenuItem::new(name);
-                item.checked = *id == self.spaces.id;
+                item.checked = *id == current_id;
                 item
             })
             .chain(commands.iter().copied());
         let Some(index) = self.choose_items(x, y, options)? else {
             return Ok(());
         };
-        if let Some((id, _)) = items.get(index) {
+        if let Some((id, _, _)) = items.get(index) {
             return self.open_profile_space(*id);
         }
         match commands[index - items.len()].label {
@@ -504,12 +606,12 @@ impl App {
             }
             "Colour…" => self.pick_colour(x, y)?,
             "Icon…" => self.pick_space_icon(x, y)?,
-            cmd @ ("Move Left" | "Move Right") => {
-                move_space(
+            cmd @ ("Move Left" | "Move Right" | "Move profile up" | "Move profile down") => {
+                move_item(
                     &mut self.library,
-                    self.spaces.profile,
-                    self.spaces.id,
-                    cmd == "Move Right",
+                    (!profiles).then_some(self.spaces.profile),
+                    current_id,
+                    matches!(cmd, "Move Right" | "Move profile down"),
                 )
                 .map_err(database_error)?;
                 self.workspace
@@ -538,40 +640,53 @@ impl App {
         Ok(())
     }
 
-    pub(crate) unsafe fn move_menu(&mut self, index: usize, x: f32, y: f32) -> Result<()> {
-        let options = {
-            let mut q = self
-                .library
-                .prepare("SELECT id,name FROM ordered_spaces WHERE profile=? AND id<>? ORDER BY position,id")
-                .map_err(database_error)?;
-            let rows = q
-                .query_map(params![self.spaces.profile, self.spaces.id], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                })
+    pub(crate) unsafe fn choose_profile(&mut self, choice: ProfileChoice) -> Result<()> {
+        let destinations = {
+            let mut stmt = self.library.prepare(
+                "SELECT id,space FROM ordered_profiles WHERE space IS NOT NULL ORDER BY position,id"
+            ).map_err(database_error)?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
                 .map_err(database_error)?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(database_error)?
         };
-        let tab = self.tabs[index].id;
-        let selected = self.choose(
-            x,
-            y,
-            options
-                .iter()
-                .map(|(_, s)| s.as_str())
-                .chain(["New space..."]),
-            "",
-        )?;
-        if let Some(choice) = selected {
-            if let Some((id, _)) = options.get(choice) {
-                self.move_tab_to_space(tab, *id)?;
-            } else {
-                self.ask_name(NameTarget::MoveToNewSpace(tab), "New space")?;
+        let Some(current) = destinations
+            .iter()
+            .position(|(id, _)| *id == self.spaces.profile)
+        else {
+            return Ok(());
+        };
+        let count = destinations.len();
+        let index = match choice {
+            ProfileChoice::Number(index) => index,
+            ProfileChoice::Previous => (current + count - 1) % count,
+            ProfileChoice::Next => (current + 1) % count,
+        };
+        if let Some((id, space)) = destinations.get(index) {
+            if *id != self.spaces.profile {
+                self.open_profile_space(*space)?;
             }
         }
         Ok(())
     }
-    unsafe fn move_tab_to_space(&mut self, tab: u64, id: i64) -> Result<()> {
+
+    pub(crate) fn tab_space_destinations(&self) -> Result<Vec<(i64, String)>> {
+        let mut q = self
+            .library
+            .prepare(
+                "SELECT id,name FROM ordered_spaces WHERE profile=? AND id<>? ORDER BY position,id",
+            )
+            .map_err(database_error)?;
+        let rows = q
+            .query_map(params![self.spaces.profile, self.spaces.id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(database_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(database_error)
+    }
+    pub(crate) unsafe fn move_tab_to_space(&mut self, tab: u64, id: i64) -> Result<()> {
         let source = self.spaces.id;
         if source == id {
             return Ok(());
@@ -659,9 +774,10 @@ impl App {
         if self.spaces.id == id {
             return Ok(());
         }
-        if self.floating_video.is_some() {
-            self.float_command(floating_video::Command::Close)?;
+        if self.quick_window && !self.attach_compact_session()? {
+            return Ok(());
         }
+        self.pinned_start = false;
         let (profile,name,profile_name,data):(i64,String,String,Option<String>)=self.library.query_row("SELECT p.id,s.name,p.name,CASE WHEN ?2=1 THEN s.deck ELSE (SELECT deck FROM window_decks WHERE window=?2 AND space=s.id) END FROM spaces s JOIN profiles p ON s.profile=p.id WHERE s.id=?1",[id,self.window_slot],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(database_error)?;
         let archived = self.closed_window.decks.remove(&id);
         let saved = archived.or(data
@@ -677,15 +793,27 @@ impl App {
             )
             .map_err(database_error)?;
         self.hide_glance();
+        if profile == self.spaces.profile {
+            self.float_playing_video();
+        } else {
+            self.float_command(floating_video::Command::Close)?;
+            if let Some(source) = self.system_float {
+                self.restore_system_player(source);
+            }
+        }
         let old = Deck {
             tabs: std::mem::take(&mut self.tabs),
             panel: self.side_panel.take(),
+            assistants: std::mem::take(&mut self.assistant_tabs),
             active: self.active,
             split: self.split.take(),
             ratio: self.split_ratio,
             folded: std::mem::take(&mut self.spaces.folded),
         };
         for tab in old.pages() {
+            if self.floating_video.as_ref().is_some_and(|p| p.id == tab.id) {
+                continue;
+            }
             if let Some(c) = &tab.controller {
                 let _ = c.SetIsVisible(false);
             }
@@ -694,6 +822,7 @@ impl App {
         self.data_version = 0;
         self.spaces.store = store;
         self.spaces.colour = colour;
+        self.selected_tabs.clear();
         self.spaces.id = id;
         self.spaces.profile = profile;
         self.load_home_tiles()?;
@@ -703,7 +832,7 @@ impl App {
         self.popup.take();
         self.extension_panels
             .retain(|p| p.store == self.spaces.store);
-        self.glide = None;
+        self.effects.lens.clear();
         self.tab_offset = 0;
         self.hover = -1;
         self.field_open = false;
@@ -713,6 +842,7 @@ impl App {
         if let Some(deck) = self.spaces.parked.remove(&id) {
             self.tabs = deck.tabs;
             self.side_panel = deck.panel;
+            self.assistant_tabs = deck.assistants;
             self.active = deck.active;
             self.split = deck.split;
             self.split_ratio = deck.ratio;
@@ -732,6 +862,16 @@ impl App {
             .load(&self.library)
             .map_err(database_error)?;
         self.reveal_active();
+        if self
+            .floating_video
+            .as_ref()
+            .is_some_and(|p| self.visible_in_deck(p.id))
+        {
+            self.float_command(floating_video::Command::Close)?;
+        }
+        if let Some(source) = self.system_float.filter(|id| self.visible_in_deck(*id)) {
+            self.restore_system_player(source);
+        }
         self.layout();
         self.invalidate();
         Ok(())
@@ -826,12 +966,12 @@ mod ordering_tests {
                 .unwrap()
         }
         assert_eq!(order(&db, 1), [1, 3, 4]);
-        move_space(&mut db, 1, 3, false).unwrap();
-        move_space(&mut db, 1, 3, false).unwrap();
+        move_item(&mut db, Some(1), 3, false).unwrap();
+        move_item(&mut db, Some(1), 3, false).unwrap();
         assert_eq!(order(&db, 1), [3, 1, 4]);
         db.execute("INSERT INTO spaces VALUES(5,1)", []).unwrap();
-        move_space(&mut db, 1, 1, true).unwrap();
-        move_space(&mut db, 2, 4, false).unwrap();
+        move_item(&mut db, Some(1), 1, true).unwrap();
+        move_item(&mut db, Some(2), 4, false).unwrap();
         assert_eq!(order(&db, 1), [3, 4, 1, 5]);
         assert_eq!(order(&db, 2), [2]);
         db.execute("DELETE FROM spaces WHERE id=3", []).unwrap();

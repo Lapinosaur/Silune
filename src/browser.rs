@@ -7,6 +7,32 @@ use windows::{
     Win32::{Foundation::*, UI::Input::KeyboardAndMouse::*},
 };
 
+pub(crate) fn with_hint_style(script: &str) -> String {
+    let css =
+        serde_json::to_string(include_str!("design_system/page-hint.css")).expect("CSS string");
+    let mut script = script.replace("BROWSER_HINT_STYLE", &css);
+    if script.contains("BROWSER_SELECTION_STYLE") {
+        script = script.replace(
+            "BROWSER_SELECTION_STYLE",
+            &serde_json::json!(include_str!("design_system/element-selection.css")).to_string(),
+        );
+    }
+    if script.contains("BROWSER_KEYCAP_WIDGET") {
+        script = script
+            .replace("BROWSER_KEYCAP_WIDGET", &crate::keycaps::widget())
+            .replace(
+                "BROWSER_KEYCAP_STYLE",
+                &serde_json::to_string(concat!(
+                    include_str!("design_system/keycaps.css"),
+                    "\n",
+                    include_str!("design_system/tooltip.css")
+                ))
+                .expect("CSS string"),
+            );
+    }
+    script
+}
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -49,6 +75,9 @@ pub unsafe fn environment(hwnd: HWND, folder: &str, motion: bool, passkeys: bool
     } else {
         "--disable-smooth-scrolling"
     });
+    if std::env::args_os().any(|arg| arg == "--force-prefers-reduced-motion") {
+        arguments.push_str(" --force-prefers-reduced-motion");
+    }
     if !passkeys {
         arguments.push_str(" --disable-blink-features=WebAuth");
     }
@@ -131,48 +160,79 @@ pub(super) unsafe fn create_profile_controller(
     options.SetProfileName(PCWSTR(wide(name).as_ptr()))?;
     env.CreateCoreWebView2ControllerWithOptions(host, &options, handler)
 }
+pub(crate) struct Protection {
+    pub rules: crate::site_protection::Rules,
+    pub enabled: std::rc::Rc<std::cell::Cell<bool>>,
+}
 pub unsafe fn configure(
     hwnd: HWND,
     tab: &crate::Tab,
     ctrl: &ICoreWebView2Controller,
     test_download: Option<std::path::PathBuf>,
     preferences: &crate::preferences::Preferences,
+    protection: Protection,
     preview: Option<std::rc::Rc<std::cell::Cell<bool>>>,
 ) -> Result<ICoreWebView2> {
     let id = tab.id;
+    let selected_file = tab.local_file.clone();
     let trusted_document_pending = tab.trusted_document_pending.clone();
     let mut extension_origin = tab.extension_origin.clone();
     let web = ctrl.CoreWebView2()?;
+    tab.pin_navigation.take();
     let settings = web.Settings()?;
+    tab.page_activity
+        .replace(Some(crate::page_activity::Activity::listen(id, &web)?));
     crate::favicon::listen(&web, hwnd, id)?;
+    crate::reading_progress::attach(&web, hwnd, id)?;
+    web.AddScriptToExecuteOnDocumentCreated(
+        PCWSTR(
+            wide(&include_str!("../target/web/pip-site.js").replace(
+                "SILUNE_FRAME_CSS",
+                &serde_json::json!(include_str!("design_system/pip-frame.css")).to_string(),
+            ))
+            .as_ptr(),
+        ),
+        &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|status, _| status)),
+    )?;
+    web.AddScriptToExecuteOnDocumentCreated(
+        PCWSTR(
+            wide(
+                &crate::spoiler::with_widget(include_str!("../target/web/search-verification.js"))
+                    .replace(
+                        "SILUNE_VERIFICATION_CSS",
+                        &serde_json::json!(include_str!("design_system/verification-card.css"))
+                            .to_string(),
+                    ),
+            )
+            .as_ptr(),
+        ),
+        &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|status, _| status)),
+    )?;
+    let intent = crate::popup_intent::Intent::attach(&web)?;
+    let profile = tab.profile;
     preferences.input.attach(&web)?;
     settings.SetIsWebMessageEnabled(false)?;
     if let Ok(settings) = settings.cast::<ICoreWebView2Settings4>() {
         settings.SetIsPasswordAutosaveEnabled(preferences.save_passwords)?;
     }
-    if let Ok(ctrl2) = ctrl.cast::<ICoreWebView2Controller2>() {
-        ctrl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
-            A: 255,
-            R: 18,
-            G: 28,
-            B: 36,
-        })?;
-    }
     let mut token = 0;
-    if !preferences.disable_smooth_wheel {
-        web.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
-            &DOMContentLoadedEventHandler::create(Box::new(|web, _| {
-                if let Some(web) = web {
+    let smooth = !preferences.disable_smooth_wheel;
+    web.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
+        &DOMContentLoadedEventHandler::create(Box::new(move |web, _| {
+            emit(hwnd, Event::PinDocumentReady(id));
+            if let Some(web) = web {
+                crate::reading_progress::watch_document(&web)?;
+                if smooth {
                     web.ExecuteScript(
                         PCWSTR(wide(include_str!("../target/web/default-scroll.js")).as_ptr()),
                         None,
                     )?;
                 }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-    }
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
     if crate::test_session::running() {
         web.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
             &DownloadStartingEventHandler::create(Box::new(|_, args| {
@@ -185,16 +245,46 @@ pub unsafe fn configure(
             &mut token,
         )?;
     }
+    let handles_steam = crate::steam_links::attach(&web, hwnd, id)?;
+    let last_site_pip = std::cell::Cell::new(None::<std::time::Instant>);
     web.add_NavigationStarting(
-        &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+        &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
             if let Some(args) = args {
                 let url = take_string(|p| args.Uri(p))?;
+                // This reserved URL is a signal from an embedded video. Always cancel it
+                // before navigation begins; only a verified native PiP may open our player.
+                if url == "https://silune.invalid/.well-known/video-window" {
+                    args.SetCancel(true)?;
+                    if last_site_pip
+                        .get()
+                        .is_none_or(|when| when.elapsed() >= std::time::Duration::from_millis(200))
+                    {
+                        last_site_pip.set(Some(std::time::Instant::now()));
+                        emit(hwnd, Event::SitePictureInPicture(id));
+                    }
+                    return Ok(());
+                }
                 // Some runtime versions expose NavigateToString as a data: URL.
                 // Only the pending navigation of our own embedded document may use it.
                 let trusted =
                     trusted_document_pending.replace(false) && url.starts_with("data:text/html");
                 if !trusted && !crate::test_session::permit_navigation(&url) {
                     args.SetCancel(true)?;
+                    return Ok(());
+                }
+                if crate::steam_links::page_link(&url) {
+                    if !handles_steam {
+                        args.SetCancel(true)?;
+                        let source = sender
+                            .as_ref()
+                            .and_then(|web| take_string(|p| web.Source(p)).ok())
+                            .unwrap_or_default();
+                        let mut clicked = BOOL(0);
+                        args.IsUserInitiated(&mut clicked)?;
+                        if crate::steam_links::clicked_page(&source, &url, clicked.as_bool()) {
+                            emit(hwnd, Event::OpenSteam(id, url));
+                        }
+                    }
                     return Ok(());
                 }
                 if url.starts_with("aeris-back-swipe://") {
@@ -207,6 +297,9 @@ pub unsafe fn configure(
                     emit(hwnd, Event::Mail(id, url, initiated.as_bool()));
                 } else if !trusted
                     && !navigation::allowed(&url)
+                    && !selected_file
+                        .as_deref()
+                        .is_some_and(|file| crate::local_document::matches_file(file, &url))
                     && !extension_origin
                         .as_ref()
                         .is_some_and(|origin| url.starts_with(origin))
@@ -219,7 +312,7 @@ pub unsafe fn configure(
                     }
                     let mut navigation = 0;
                     args.NavigationId(&mut navigation)?;
-                    emit(hwnd, Event::Loading(id, navigation));
+                    emit(hwnd, Event::Loading(id, navigation, url));
                 }
             }
             Ok(())
@@ -244,6 +337,13 @@ pub unsafe fn configure(
                 web.ContainsFullScreenElement(&mut shown)?;
                 emit(hwnd, Event::FullscreenPage(id, shown.as_bool()));
             }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+    web.add_HistoryChanged(
+        &HistoryChangedEventHandler::create(Box::new(move |_, _| {
+            emit(hwnd, Event::BackHistoryChanged(id));
             Ok(())
         })),
         &mut token,
@@ -288,7 +388,7 @@ pub unsafe fn configure(
         &mut token,
     )?;
     web.add_NewWindowRequested(
-        &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+        &NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
             if let Some(args) = args {
                 args.SetHandled(true)?;
                 if crate::test_session::running() {
@@ -297,9 +397,73 @@ pub unsafe fn configure(
                 let url = take_string(|p| args.Uri(p))?;
                 let mut user = BOOL(0);
                 args.IsUserInitiated(&mut user)?;
+                let source = sender
+                    .as_ref()
+                    .and_then(|w| take_string(|v| w.Source(v)).ok())
+                    .unwrap_or_default();
+                let original_name = args
+                    .cast::<ICoreWebView2NewWindowRequestedEventArgs2>()
+                    .and_then(|n| take_string(|p| n.Name(p)))
+                    .unwrap_or_default();
+                if crate::steam_links::page_link(&url) {
+                    let frame_url = args
+                        .cast::<ICoreWebView2NewWindowRequestedEventArgs3>()
+                        .and_then(|event| event.OriginalSourceFrameInfo())
+                        .and_then(|frame| take_string(|out| frame.Source(out)))
+                        .unwrap_or(source);
+                    if crate::steam_links::clicked_page(&frame_url, &url, user.as_bool()) {
+                        emit(hwnd, Event::OpenSteam(id, url));
+                    }
+                    return Ok(());
+                }
+                let signed = intent.consume(&original_name);
+                let name = signed.unwrap_or(&original_name);
+                let trusted_link = signed.is_some();
+                if user.as_bool() && url == "about:blank" {
+                    let command = match signed {
+                        Some("sidebar") => Some(Action::Fold),
+                        Some("bookmark") => Some(Action::Bookmark),
+                        _ => None,
+                    };
+                    if let Some(command) = command {
+                        emit(hwnd, Event::PageAction(id, command));
+                        return Ok(());
+                    }
+                }
+                // This browser command never opens a window. The receiver checks the
+                // active tab's one-use nonce before restoring the preceding close.
+                if user.as_bool() && url == "about:blank" && name.starts_with("aeris-undo-tab-") {
+                    emit(hwnd, Event::UndoClose(id, name.to_owned()));
+                    return Ok(());
+                }
+                if protection.enabled.get()
+                    && crate::shield::blocked(&url, &source)
+                    && !protection.rules.is_allowed(
+                        crate::site_protection::Kind::Ads,
+                        profile,
+                        id,
+                        &source,
+                    )
+                {
+                    return Ok(());
+                }
+                let internal = source == "about:blank" && url == "about:blank"
+                    || url == "about:blank"
+                        && name == "aeris-store-add"
+                        && crate::crx::store_id(&source).is_some()
+                    || url == "about:blank"
+                        && name == "aeris-meet-call-controls"
+                        && crate::meet_window::allowed(&source);
+                if protection.enabled.get()
+                    && !internal
+                    && !trusted_link
+                    && crate::shield::host(&source).is_some()
+                    && (!user.as_bool() || !protection.rules.allow_popup(profile, id, &source))
+                {
+                    return Ok(());
+                }
                 if user.as_bool() && navigation::allowed(&url) {
-                    if let Ok(named) = args.cast::<ICoreWebView2NewWindowRequestedEventArgs2>() {
-                        let name = take_string(|p| named.Name(p))?;
+                    {
                         if url == "about:blank" && name == "aeris-store-add" {
                             if let Ok(frame) = args
                                 .cast::<ICoreWebView2NewWindowRequestedEventArgs3>()
@@ -315,24 +479,31 @@ pub unsafe fn configure(
                             return Ok(());
                         }
                         if url == "about:blank" {
+                            if let Some(key) = name.strip_prefix("silune-archive-restore-") {
+                                emit(hwnd, Event::ArchiveRestore(id, key.to_owned()));
+                                return Ok(());
+                            }
+                            if let Some(token) = name.strip_prefix("silune-history-remove-") {
+                                emit(hwnd, Event::HistoryAction(id, token.to_owned()));
+                                return Ok(());
+                            }
                             if let Some(action) = name.strip_prefix("aeris-download-") {
                                 emit(hwnd, Event::DownloadAction(id, action.to_owned()));
                                 return Ok(());
                             }
-                            if name.starts_with("aeris-undo-tab-") {
-                                emit(hwnd, Event::UndoClose(id, name));
-                                return Ok(());
-                            }
-                            if let Some(key) = crate::welcome::command(&name) {
+                            if let Some(key) = crate::welcome::command(name) {
                                 emit(hwnd, Event::Welcome(id, key.into()));
                                 return Ok(());
                             }
                         }
-                        if name == "aeris-pinned-link" {
-                            emit(hwnd, Event::PinnedLink(id, url));
+                        if matches!(name, "aeris-pinned-link" | "aeris-pinned-peek") {
+                            emit(
+                                hwnd,
+                                Event::PinnedLink(id, url, name == "aeris-pinned-peek"),
+                            );
                             return Ok(());
                         }
-                        if matches!(name.as_str(), "aeris-link-front" | "aeris-link-behind") {
+                        if matches!(name, "aeris-link-front" | "aeris-link-behind") {
                             emit(
                                 hwnd,
                                 Event::PageAction(
@@ -342,7 +513,7 @@ pub unsafe fn configure(
                             );
                             return Ok(());
                         }
-                        if matches!(name.as_str(), "aeris-link-peek" | "aeris-link-split") {
+                        if matches!(name, "aeris-link-peek" | "aeris-link-split") {
                             emit(hwnd, Event::PeekLink(id, url, name == "aeris-link-split"));
                             return Ok(());
                         }
@@ -433,7 +604,7 @@ pub unsafe fn configure(
         &mut token,
     )?;
     ctrl.add_AcceleratorKeyPressed(
-        &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        &AcceleratorKeyPressedEventHandler::create(Box::new(move |controller, args| {
             if let Some(args) = args {
                 let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
                 args.KeyEventKind(&mut kind)?;
@@ -442,6 +613,24 @@ pub unsafe fn configure(
                 {
                     let mut key = 0;
                     args.VirtualKey(&mut key)?;
+                    if key == VK_F12.0 as u32
+                        || (matches!(key, 0x43 | 0x49 | 0x4a)
+                            && GetKeyState(VK_CONTROL.0 as i32) < 0
+                            && GetKeyState(VK_SHIFT.0 as i32) < 0)
+                    {
+                        if let Some(web) = controller.and_then(|c| c.CoreWebView2().ok()) {
+                            crate::page_activity::opening(id, &web);
+                        }
+                    }
+                    if key == u32::from(b'B') {
+                        // When the host leaves B to the document, Chromium must not consume
+                        // the chord as its own bookmarks-bar shortcut before DOM keydown.
+                        if let Ok(event) =
+                            args.cast::<ICoreWebView2AcceleratorKeyPressedEventArgs2>()
+                        {
+                            event.SetIsBrowserAcceleratorKeyEnabled(false)?;
+                        }
+                    }
                     if key == VK_ESCAPE.0 as u32
                         && crate::APP.with(|cell| {
                             cell.try_borrow()
@@ -457,13 +646,43 @@ pub unsafe fn configure(
                         }
                         return Ok(());
                     }
+                    if key == u32::from(b'O')
+                        && preview.as_ref().is_some_and(|p| p.get())
+                        && GetKeyState(VK_CONTROL.0 as i32) < 0
+                        && GetKeyState(VK_MENU.0 as i32) >= 0
+                        && GetKeyState(VK_SHIFT.0 as i32) >= 0
+                    {
+                        args.SetHandled(true)?;
+                        emit(hwnd, Event::PeekControl(id, crate::peek::Command::OpenTab));
+                        return Ok(());
+                    }
                     if preview.as_ref().is_some_and(|p| p.get()) && key == VK_ESCAPE.0 as u32 {
                         args.SetHandled(true)?;
-                        emit(hwnd, Event::PeekControl(id, false));
+                        emit(hwnd, Event::PeekControl(id, crate::peek::Command::Close));
                         return Ok(());
                     }
                     if let Some(action) = shortcut(key) {
+                        // The focused document decides whether Ctrl+B belongs to its editor.
+                        let bookmark_hint = matches!(action, Action::Bookmark)
+                            && crate::APP.with(|cell| {
+                                cell.try_borrow().ok().is_some_and(|state| {
+                                    state.as_ref().is_some_and(|app| {
+                                        app.pages()
+                                            .any(|t| t.id == id && t.url == crate::library::BOOK)
+                                    })
+                                })
+                            });
+                        if matches!(action, Action::Fold) || bookmark_hint {
+                            return Ok(());
+                        }
                         args.SetHandled(true)?;
+                        if matches!(action, Action::Bookmark) {
+                            let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                            args.PhysicalKeyStatus(&mut status)?;
+                            if status.WasKeyDown.as_bool() {
+                                return Ok(());
+                            }
+                        }
                         emit(hwnd, Event::PageAction(id, action));
                     }
                 }
@@ -474,25 +693,14 @@ pub unsafe fn configure(
     )?;
     Ok(web)
 }
-pub unsafe fn theme(
-    web: &ICoreWebView2,
-    controller: &ICoreWebView2Controller,
-    dark: bool,
-) -> Result<()> {
+// Leave WebView2's document canvas at its browser default. Transparent light
+// pages rely on it for contrast even when the surrounding chrome is dark.
+pub unsafe fn theme(web: &ICoreWebView2, dark: bool) -> Result<()> {
     if let Ok(web13) = web.cast::<ICoreWebView2_13>() {
         web13.Profile()?.SetPreferredColorScheme(if dark {
             COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
         } else {
             COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
-        })?;
-    }
-    if let Ok(ctrl2) = controller.cast::<ICoreWebView2Controller2>() {
-        let c = if dark { 28 } else { 255 };
-        ctrl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
-            A: 255,
-            R: c,
-            G: c,
-            B: c,
         })?;
     }
     Ok(())
@@ -502,8 +710,14 @@ pub unsafe fn shortcut(key: u32) -> Option<Action> {
     let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
     let alt = GetKeyState(VK_MENU.0 as i32) < 0;
     match (ctrl, alt, key) {
+        (false, false, 0x75) if !shift && crate::update_button::available() => {
+            Some(Action::FocusUpdate)
+        }
+        (false, false, 0x75) if crate::tab_strip::available() => Some(Action::FocusTabStrip),
         (true, true, 0x46) if shift => Some(Action::FillVault),
-        (true, false, 0x4f) if crate::COMPACT_WINDOW.get() => Some(Action::KeepCompact),
+        (true, false, 0x46) if shift => Some(Action::Feedback),
+        (true, false, 0x4f) if !shift && crate::COMPACT_WINDOW.get() => Some(Action::KeepCompact),
+        (true, false, 0x4f) if !shift => Some(Action::OpenLocalFile),
         (true, true, 0x49) if shift => Some(Action::Developer(
             crate::developer_mode::Command::ToggleSite,
         )),
@@ -514,7 +728,8 @@ pub unsafe fn shortcut(key: u32) -> Option<Action> {
         (true, false, 0x55) if shift => Some(Action::ManageHidden),
         (false, false, 0x7a) => Some(Action::Fullscreen),
         (true, false, 0x51) if !shift => Some(Action::Quit),
-        (true, false, 0x4b) => Some(Action::SwitchTabs),
+        (true, false, 0x4b) if shift => Some(Action::SwitchTabs),
+        (true, false, 0x4b) => Some(Action::Search),
         (true, false, 0x45) if shift => Some(Action::ExtensionActions),
         (true, false, 0x46) => Some(Action::Find(crate::find::Command::Open)),
         (false, false, 0x72) => Some(Action::Find(if shift {
@@ -534,8 +749,9 @@ pub unsafe fn shortcut(key: u32) -> Option<Action> {
         (true, _, 0x31..=0x39) => Some(Action::NumberedTab((key - 0x31) as usize)),
         (_, true, 0x25) => Some(Action::Back),
         (_, true, 0x27) => Some(Action::Forward),
-        (true, _, 0x42) if shift => Some(Action::Bookmark),
-        (true, _, 0x42) => Some(Action::New(crate::library::BOOK.into())),
+        (true, false, 0x42) if shift => Some(Action::Bookmark),
+        (true, false, 0x42) => Some(Action::Fold),
+        (true, false, 0x4f) if shift => Some(Action::New(crate::library::BOOK.into())),
         (true, false, 0x50) if shift => Some(Action::PictureInPicture),
         (true, true, 0x50) => Some(Action::Panel),
         (true, true, 0x4e) => Some(Action::Split),
@@ -545,11 +761,7 @@ pub unsafe fn shortcut(key: u32) -> Option<Action> {
         (true, _, 0x59) => Some(Action::New(crate::library::HIST.into())),
         (true, _, 0x47) => Some(Action::Material),
         (true, _, 0xbc) => Some(Action::Settings),
-        (true, _, 0x53) => Some(if shift {
-            Action::Orientation
-        } else {
-            Action::Fold
-        }),
+        (true, false, 0x53) if shift => Some(Action::Orientation),
         _ => None,
     }
 }

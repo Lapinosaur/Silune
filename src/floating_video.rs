@@ -3,6 +3,7 @@ use crate::visual_settings::Item;
 use crate::*;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
+mod geometry;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
@@ -12,28 +13,34 @@ pub(crate) fn focused_smoke() -> bool {
 }
 const PLAY: u16 = 1;
 const MUTE: u16 = 2;
-const COMPACT: u16 = 3;
 const RETURN: u16 = 4;
+pub(crate) const OCCLUSION_TIMER: usize = 106;
 pub(crate) enum Command {
     Close,
     Return,
     Play,
     Mute,
+    Drag,
     Rewind,
     Forward,
 }
 pub(crate) struct Candidate {
     pub tab: u64,
+    pub profile: i64,
     pub address: String,
     pub automatic: bool,
-    pub found: bool,
+    ratio: Option<f64>,
+    from_site: bool,
+    frame: Option<ICoreWebView2Frame2>,
 }
 pub(crate) struct Player {
     pub id: u64,
     pub automatic: bool,
-    window: HWND,
+    pub(super) window: HWND,
     host: HWND,
     web: ICoreWebView2,
+    frame: Option<ICoreWebView2Frame2>,
+    documents: Rc<sidebar_playback::Documents>,
     messages: i64,
     original_messages: bool,
     state: Box<WindowState>,
@@ -42,20 +49,108 @@ struct WindowState {
     id: u64,
     owner: HWND,
     controller: ICoreWebView2Controller,
-    buttons: [HWND; 6],
-    compact: Cell<bool>,
-    minimizes: Cell<bool>,
     flicks: Cell<bool>,
-    saved: Cell<RECT>,
+    ratio: Cell<f64>,
     drag: Cell<Option<(Instant, RECT)>>,
     latest: Cell<Option<(Instant, i32, i32)>>,
 }
+fn expression(cmd: &str, automatic: bool) -> String {
+    let controls = if matches!(cmd, "handover" | "open") {
+        include_str!("../target/web/pip-controls.js")
+            .trim()
+            .trim_end_matches(';')
+    } else {
+        "undefined"
+    };
+    include_str!("../target/web/floating-video.js")
+        .replace(
+            "SILUNE_MOUNT_CAPTIONS",
+            &format!(
+                "({})",
+                if matches!(cmd, "handover" | "open") {
+                    include_str!("../target/web/pip-captions.js")
+                        .trim()
+                        .trim_end_matches(';')
+                } else {
+                    "undefined"
+                }
+            ),
+        )
+        .replace(
+            "SILUNE_MOUNT_GEOMETRY",
+            if matches!(cmd, "open" | "handover") {
+                include_str!("../target/web/pip-geometry.js")
+                    .trim()
+                    .trim_end_matches(';')
+            } else {
+                "undefined"
+            },
+        )
+        .replace(
+            "SILUNE_VIDEO_CSS",
+            &serde_json::json!(include_str!("design_system/pip-video.css")).to_string(),
+        )
+        .replace(
+            "SILUNE_CAPTION_CSS",
+            &serde_json::json!(include_str!("design_system/pip-captions.css")).to_string(),
+        )
+        .replace(
+            "SILUNE_RESIZE_CSS",
+            &serde_json::json!(include_str!("design_system/pip-resize.css")).to_string(),
+        )
+        .replace("PLAYER_COMMAND", cmd)
+        .replace("AUTOMATIC", if automatic { "true" } else { "false" })
+        .replace("SILUNE_MOUNT_CONTROLS", &format!("({controls})"))
+        .replace(
+            "SILUNE_PIP_STYLE",
+            &serde_json::json!(include_str!("design_system/pip-controls.css")).to_string(),
+        )
+}
 fn script(cmd: &str, automatic: bool) -> Vec<u16> {
-    wide(
-        &include_str!("../target/web/floating-video.js")
-            .replace("PLAYER_COMMAND", cmd)
-            .replace("AUTOMATIC", if automatic { "true" } else { "false" }),
-    )
+    wide(&expression(cmd, automatic))
+}
+
+/// A site may enter system PiP before Silune can identify the exact media element.
+pub(crate) unsafe fn site_request(app: &App, id: u64) -> Result<()> {
+    if app.visual.on(Item::SystemPlayer) || app.floating_video.is_some() {
+        return Ok(());
+    }
+    let Some(tab) = app.current().filter(|t| t.id == id) else {
+        return Ok(());
+    };
+    let Some(web) = tab.web.as_ref() else {
+        return Ok(());
+    };
+    let hwnd = app.hwnd;
+    let profile = app.spaces.profile;
+    for frame in std::iter::once(None).chain(tab.player_documents.frames().into_iter().map(Some)) {
+        let source = frame.clone();
+        let address = tab.url.clone();
+        let check = ExecuteScriptCompletedHandler::create(Box::new(move |result, data| {
+            if let Some(ratio) = result.ok().and_then(|_| geometry::media_ratio(&data)) {
+                emit(
+                    hwnd,
+                    Event::FloatCandidate(Candidate {
+                        tab: id,
+                        profile,
+                        address: address.clone(),
+                        automatic: false,
+                        from_site: true,
+                        ratio: Some(ratio),
+                        frame: source.clone(),
+                    }),
+                );
+            }
+            Ok(())
+        }));
+        let query = w!("(()=>{const v=document.pictureInPictureElement;return v instanceof HTMLVideoElement && [v.videoWidth,v.videoHeight]})()");
+        if let Some(f) = frame {
+            let _ = f.ExecuteScript(query, &check);
+        } else {
+            web.ExecuteScript(query, &check)?;
+        }
+    }
+    Ok(())
 }
 pub(crate) unsafe fn request(app: &App, automatic: bool) -> Result<()> {
     let Some(tab) = app.current() else {
@@ -65,6 +160,7 @@ pub(crate) unsafe fn request(app: &App, automatic: bool) -> Result<()> {
         return Ok(());
     };
     let (hwnd, id, address) = (app.hwnd, tab.id, tab.url.clone());
+    let profile = app.spaces.profile;
     web.ExecuteScript(
         PCWSTR(script("check", automatic).as_ptr()),
         &ExecuteScriptCompletedHandler::create(Box::new(move |result, data| {
@@ -72,9 +168,12 @@ pub(crate) unsafe fn request(app: &App, automatic: bool) -> Result<()> {
                 hwnd,
                 Event::FloatCandidate(Candidate {
                     tab: id,
+                    profile,
                     address: address.clone(),
                     automatic,
-                    found: result.is_ok() && data == "true",
+                    from_site: false,
+                    frame: None,
+                    ratio: result.ok().and_then(|_| geometry::media_ratio(&data)),
                 }),
             );
             Ok(())
@@ -109,12 +208,13 @@ unsafe fn snap(hwnd: HWND, delta: (i32, i32)) -> Result<()> {
     let mut r = RECT::default();
     GetWindowRect(hwnd, &mut r)?;
     let px = GetDpiForWindow(hwnd) as f32 / 96.;
-    let horizontal = if delta.0.abs() >= (20. * px) as i32 {
+    let (dx, dy) = (i64::from(delta.0).abs(), i64::from(delta.1).abs());
+    let horizontal = if dx * 5 >= dy * 2 {
         delta.0 > 0
     } else {
         r.left + r.right > area.left + area.right
     };
-    let vertical = if delta.1.abs() >= (20. * px) as i32 {
+    let vertical = if dy * 5 >= dx * 2 {
         delta.1 > 0
     } else {
         r.top + r.bottom > area.top + area.bottom
@@ -142,88 +242,20 @@ impl WindowState {
         if GetClientRect(hwnd, &mut r).is_err() {
             return;
         }
-        let s = GetDpiForWindow(hwnd) as f32 / 96.;
-        let h = (32. * s) as i32;
-        let top = (r.bottom - h).max(0);
-        let small = self.compact.get();
-        let _ = self.controller.SetBounds(RECT {
-            left: 0,
-            top: 0,
-            right: r.right.max(1),
-            bottom: top.max(1),
-        });
-        let _ = self.controller.SetIsVisible(!small);
-        let active: Vec<_> = self
-            .buttons
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| {
-                if small {
-                    matches!(*i, 2 | 3)
-                } else {
-                    *i != 2 || self.minimizes.get()
-                }
-            })
-            .collect();
-        for b in self.buttons {
-            let _ = ShowWindow(b, SW_HIDE);
-        }
-        for (n, (_, button)) in active.iter().enumerate() {
-            let x = n as i32 * r.right / active.len() as i32;
-            let next = (n + 1) as i32 * r.right / active.len() as i32;
-            let _ = SetWindowPos(
-                **button,
-                Some(HWND_TOP),
-                x,
-                top,
-                (next - x).max(1),
-                h.min(r.bottom).max(1),
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-        }
+        let _ = self.controller.SetBounds(r);
         let _ = self.controller.NotifyParentWindowPositionChanged();
-    }
-    unsafe fn toggle_compact(&self, hwnd: HWND) -> Result<()> {
-        let mut r = RECT::default();
-        GetWindowRect(hwnd, &mut r)?;
-        let small = !self.compact.get();
-        let s = GetDpiForWindow(hwnd) as f32 / 96.;
-        let (width, height) = if small {
-            self.saved.set(r);
-            let mut client = RECT::default();
-            GetClientRect(hwnd, &mut client)?;
-            (
-                (210. * s) as i32,
-                (32. * s) as i32 + (r.bottom - r.top - client.bottom),
-            )
-        } else {
-            let saved = self.saved.get();
-            (saved.right - saved.left, saved.bottom - saved.top)
-        };
-        self.compact.set(small);
-        SetWindowTextW(
-            self.buttons[2],
-            if small { w!("Expand") } else { w!("Minimize") },
-        )?;
-        let area = work_area(hwnd)?;
-        let x = r.left.clamp(area.left, (area.right - width).max(area.left));
-        let y = r.top.clamp(area.top, (area.bottom - height).max(area.top));
-        SetWindowPos(
-            hwnd,
-            None,
-            x,
-            y,
-            width,
-            height,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        )?;
-        self.layout(hwnd);
-        Ok(())
     }
 }
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowState;
+    if msg == WM_NCCALCSIZE {
+        return LRESULT(0);
+    }
     if let Some(st) = ptr.as_ref() {
+        if let Some(result) = geometry::handle(st, hwnd, msg, w, l) {
+            return result;
+        }
+
         match msg {
             WM_DPICHANGED if l.0 != 0 => {
                 let r = *(l.0 as *const RECT);
@@ -257,10 +289,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     5 => Some(Command::Rewind),
                     6 => Some(Command::Forward),
                     RETURN => Some(Command::Return),
-                    COMPACT => {
-                        let _ = st.toggle_compact(hwnd);
-                        None
-                    }
                     _ => None,
                 };
                 if let Some(c) = cmd {
@@ -312,7 +340,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
 }
 
 impl Player {
-    unsafe fn create(app: &App, tab: &Tab, automatic: bool) -> Result<Self> {
+    unsafe fn create(
+        app: &App,
+        tab: &Tab,
+        ratio: f64,
+        automatic: bool,
+        from_site: bool,
+        frame: Option<ICoreWebView2Frame2>,
+    ) -> Result<Self> {
         let ctrl = tab
             .controller
             .clone()
@@ -329,14 +364,13 @@ impl Player {
         });
         let s = app.scale;
         let area = work_area(app.hwnd)?;
-        let width = (440. * s) as i32;
-        let height = (308. * s) as i32;
+        let (width, height) = geometry::fit((440. * s).round() as i32, ratio, area);
         let (x, y) = corner(area, (width, height), true, true, (12. * s) as i32);
         let win = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             class,
             w!("Floating video"),
-            WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_CLIPCHILDREN,
+            WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
             x,
             y,
             width,
@@ -346,50 +380,15 @@ impl Player {
             Some(h),
             None,
         )?;
+        geometry::style(win);
         let result = (|| -> Result<Self> {
-            let mut buttons = [HWND::default(); 6];
-            for (i, label) in [
-                w!("Play / pause"),
-                w!("Mute / unmute"),
-                w!("Minimize"),
-                w!("Return to tab"),
-                w!("−15 s"),
-                w!("+15 s"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                buttons[i] = CreateWindowExW(
-                    WINDOW_EX_STYLE::default(),
-                    w!("BUTTON"),
-                    label,
-                    WS_CHILD | WS_TABSTOP,
-                    0,
-                    0,
-                    1,
-                    1,
-                    Some(win),
-                    Some(HMENU((i + 1) as *mut _)),
-                    Some(h),
-                    None,
-                )?;
-                SendMessageW(
-                    buttons[i],
-                    WM_SETFONT,
-                    Some(WPARAM(GetStockObject(DEFAULT_GUI_FONT).0 as usize)),
-                    None,
-                );
-            }
             ctrl.SetParentWindow(win)?;
             let state = Box::new(WindowState {
                 id: tab.id,
                 owner: app.hwnd,
                 controller: ctrl.clone(),
-                buttons,
-                compact: Cell::new(false),
-                minimizes: Cell::new(app.visual.on(Item::FloatMinimize)),
                 flicks: Cell::new(app.visual.on(Item::FloatFlick)),
-                saved: Cell::new(RECT::default()),
+                ratio: Cell::new(ratio),
                 drag: Cell::new(None),
                 latest: Cell::new(None),
             });
@@ -404,24 +403,24 @@ impl Player {
                     if let Some(arg) = arg {
                         let value = browser::take_string(|p| arg.TryGetWebMessageAsString(p))
                             .unwrap_or_default();
-                        if value == "aeris-float-gone" {
-                            emit(owner, Event::FloatControl(id, Command::Close));
+                        if geometry::receive(win, &value) {
                             return Ok(());
                         }
-                        if let Some(flags) = value.strip_prefix("aeris-player-") {
-                            if matches!(flags, "00" | "01" | "10" | "11") {
-                                emit(
-                                    owner,
-                                    Event::FloatStatus(
-                                        id,
-                                        flags.as_bytes()[0] == b'1',
-                                        flags.as_bytes()[1] == b'1',
-                                    ),
-                                );
-                            }
+                        let control = match value.as_str() {
+                            "aeris-float-gone" | "aeris-float-close" => Some(Command::Close),
+                            "aeris-float-return" => Some(Command::Return),
+                            "aeris-float-drag" => Some(Command::Drag),
+                            _ => None,
+                        };
+                        if let Some(control) = control {
+                            emit(owner, Event::FloatControl(id, control));
                             return Ok(());
                         }
                         let delta = match value.as_str() {
+                            "aeris-float-e" => Some((100, 0)),
+                            "aeris-float-w" => Some((-100, 0)),
+                            "aeris-float-n" => Some((0, -100)),
+                            "aeris-float-s" => Some((0, 100)),
                             "aeris-float-en" => Some((100, -100)),
                             "aeris-float-es" => Some((100, 100)),
                             "aeris-float-wn" => Some((-100, -100)),
@@ -436,22 +435,44 @@ impl Player {
                 })),
                 &mut messages,
             )?;
-            if let Err(e) = settings
-                .SetIsWebMessageEnabled(true)
-                .and_then(|_| web.ExecuteScript(PCWSTR(script("open", automatic).as_ptr()), None))
-            {
+            let mount = script(if from_site { "handover" } else { "open" }, automatic);
+            let mounted = ExecuteScriptCompletedHandler::create(Box::new(move |result, value| {
+                emit(
+                    owner,
+                    Event::FloatMounted(win, result.is_ok() && value == "true"),
+                );
+                Ok(())
+            }));
+            if let Err(e) = settings.SetIsWebMessageEnabled(true).and_then(|_| {
+                if let Some(source) = &frame {
+                    let expand = w!("document.dispatchEvent(new Event('silune-pip-expand-frame'))");
+                    web.ExecuteScript(expand, None)?;
+                    tab.player_documents.execute_in_frames(expand);
+                    source.ExecuteScript(PCWSTR(mount.as_ptr()), &mounted)
+                } else {
+                    web.ExecuteScript(PCWSTR(mount.as_ptr()), &mounted)
+                }
+            }) {
+                if frame.is_some() {
+                    let collapse =
+                        w!("document.dispatchEvent(new Event('silune-pip-restore-frame'))");
+                    let _ = web.ExecuteScript(collapse, None);
+                    tab.player_documents.execute_in_frames(collapse);
+                }
                 let _ = web.remove_WebMessageReceived(messages);
                 let _ = settings.SetIsWebMessageEnabled(original.as_bool());
                 return Err(e);
             }
             SetWindowLongPtrW(win, GWLP_USERDATA, &*state as *const WindowState as isize);
             state.layout(win);
-            let _ = ShowWindow(win, SW_SHOWNOACTIVATE);
+            ctrl.SetIsVisible(true)?;
             Ok(Self {
                 id: tab.id,
                 automatic,
                 window: win,
                 host: app.host,
+                frame,
+                documents: tab.player_documents.clone(),
                 messages,
                 original_messages: original.as_bool(),
                 web,
@@ -464,15 +485,9 @@ impl Player {
         }
         result
     }
-    pub(crate) unsafe fn labels(&self, playing: bool, muted: bool) {
-        let _ = SetWindowTextW(
-            self.state.buttons[0],
-            if playing { w!("Pause") } else { w!("Play") },
-        );
-        let _ = SetWindowTextW(
-            self.state.buttons[1],
-            if muted { w!("Unmute") } else { w!("Mute") },
-        );
+    pub(super) unsafe fn present(&self) {
+        let _ = ShowWindow(self.window, SW_SHOWNOACTIVATE);
+        self.state.layout(self.window);
     }
     pub(crate) unsafe fn flick(&self, dx: i32, dy: i32) -> Result<()> {
         if self.state.flicks.get() {
@@ -481,20 +496,22 @@ impl Player {
         Ok(())
     }
     pub(crate) unsafe fn refresh(&self, app: &App) {
-        self.state.minimizes.set(app.visual.on(Item::FloatMinimize));
         self.state.flicks.set(app.visual.on(Item::FloatFlick));
-        if self.state.compact.get() && !self.state.minimizes.get() {
-            let _ = self.state.toggle_compact(self.window);
-        }
         self.state.layout(self.window);
     }
 }
 impl Drop for Player {
     fn drop(&mut self) {
         unsafe {
-            let _ = self
-                .web
-                .ExecuteScript(PCWSTR(script("restore", false).as_ptr()), None);
+            let restore = script("restore", false);
+            if let Some(source) = &self.frame {
+                let _ = source.ExecuteScript(PCWSTR(restore.as_ptr()), None);
+                let collapse = w!("document.dispatchEvent(new Event('silune-pip-restore-frame'))");
+                let _ = self.web.ExecuteScript(collapse, None);
+                self.documents.execute_in_frames(collapse);
+            } else {
+                let _ = self.web.ExecuteScript(PCWSTR(restore.as_ptr()), None);
+            }
             let _ = self.web.remove_WebMessageReceived(self.messages);
             if let Ok(settings) = self.web.Settings() {
                 let _ = settings.SetIsWebMessageEnabled(self.original_messages);
@@ -506,17 +523,27 @@ impl Drop for Player {
     }
 }
 impl App {
-    // A foreground app on another screen leaves this browser's video in view.
+    // A window beside the browser or on another monitor leaves the video in sight.
     pub(crate) unsafe fn leaving_visible_monitor(&self, other: HWND) -> bool {
-        if other.is_invalid() {
-            return true;
-        }
-        if GetAncestor(other, GA_ROOTOWNER) == self.hwnd {
+        if other.is_invalid() || GetAncestor(other, GA_ROOTOWNER) == self.hwnd {
             return false;
         }
-        IsIconic(self.hwnd).as_bool()
-            || MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST)
-                == MonitorFromWindow(other, MONITOR_DEFAULTTONEAREST)
+        if IsIconic(self.hwnd).as_bool() {
+            return true;
+        }
+        let (mut page, mut cover) = (RECT::default(), RECT::default());
+        if GetClientRect(self.host, &mut page).is_err() || GetWindowRect(other, &mut cover).is_err()
+        {
+            return false;
+        }
+        let mut origin = POINT::default();
+        if !ClientToScreen(self.host, &mut origin).as_bool() {
+            return false;
+        }
+        cover.left <= origin.x
+            && cover.top <= origin.y
+            && cover.right >= origin.x + page.right
+            && cover.bottom >= origin.y + page.bottom
     }
     pub(crate) unsafe fn restore_system_player(&mut self, id: u64) {
         if self.system_float != Some(id) {
@@ -532,34 +559,34 @@ impl App {
         }
     }
     pub(crate) unsafe fn accept_float(&mut self, c: Candidate) -> Result<()> {
-        if self.floating_video.is_some() || self.detached.is_some() {
+        if (c.from_site && self.visual.on(Item::SystemPlayer))
+            || c.profile != self.spaces.profile
+            || self.floating_video.is_some()
+            || self.detached.is_some()
+        {
             return Ok(());
         }
-        let Some(tab) = self
-            .tabs
-            .iter()
-            .find(|t| t.id == c.tab && t.url == c.address)
-        else {
+        let Some(tab) = self.pages().find(|t| t.id == c.tab && t.url == c.address) else {
             return Ok(());
         };
         if !c.automatic && self.current().is_none_or(|t| t.id != c.tab) {
             return Ok(());
         }
-        if !c.found {
+        let Some(ratio) = c.ratio else {
             if !c.automatic {
                 emit(self.hwnd, Event::PictureState("unavailable".into()));
             }
             return Ok(());
-        }
+        };
         if c.automatic
-            && self.current().is_some_and(|t| t.id == c.tab)
-            && GetForegroundWindow() == self.hwnd
+            && self.visible_in_deck(c.tab)
+            && !self.leaving_visible_monitor(GetForegroundWindow())
         {
             return Ok(());
         }
-        self.floating_video = Some(Player::create(self, tab, c.automatic)?);
+        let player = Player::create(self, tab, ratio, c.automatic, c.from_site, c.frame)?;
+        self.floating_video = Some(player);
         self.layout();
-        emit(self.hwnd, Event::PictureState("open".into()));
         Ok(())
     }
     pub(crate) unsafe fn float_command(&mut self, cmd: Command) -> Result<()> {
@@ -574,9 +601,10 @@ impl App {
                     Command::Rewind => "rewind",
                     _ => "forward",
                 };
-                let expression = include_str!("../target/web/floating-video.js")
-                    .replace("PLAYER_COMMAND", action)
-                    .replace("AUTOMATIC", "false");
+                let expression = expression(action, false);
+                if let Some(source) = &p.frame {
+                    return source.ExecuteScript(PCWSTR(wide(&expression).as_ptr()), None);
+                }
                 let args = serde_json::json!({"expression":expression,"userGesture":true,"awaitPromise":true});
                 p.web.CallDevToolsProtocolMethod(
                     w!("Runtime.evaluate"),
@@ -586,12 +614,42 @@ impl App {
                     )),
                 )?;
             }
+            Command::Drag => {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                PostMessageW(
+                    Some(p.window),
+                    WM_NCLBUTTONDOWN,
+                    WPARAM(HTCAPTION as usize),
+                    LPARAM(0),
+                )?;
+            }
             Command::Close | Command::Return => {
                 let id = p.id;
+                if matches!(cmd, Command::Return) {
+                    let source = self.spaces.parked.iter().find_map(|(space, deck)| {
+                        deck.tabs.iter().any(|t| t.id == id).then_some(*space)
+                    });
+                    if let Some(space) = source {
+                        self.switch_space(space)?;
+                    }
+                }
                 self.floating_video.take();
                 self.layout();
+                if !self.visible_in_deck(id) {
+                    if let Some(controller) = self
+                        .pages()
+                        .find(|t| t.id == id)
+                        .and_then(|t| t.controller.as_ref())
+                    {
+                        let _ = controller.SetIsVisible(false);
+                    }
+                }
                 if matches!(cmd, Command::Return) {
                     if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                        if IsIconic(self.hwnd).as_bool() {
+                            let _ = ShowWindow(self.hwnd, SW_RESTORE);
+                        }
+                        let _ = SetForegroundWindow(self.hwnd);
                         self.action(Action::Select(i))?;
                         self.focus_page();
                     }
@@ -619,17 +677,6 @@ impl App {
                 p.state.controller.ParentWindow(&mut parent)?;
                 let topmost =
                     GetWindowLongPtrW(p.window, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0;
-                let mut normal = RECT::default();
-                GetWindowRect(p.window, &mut normal)?;
-                SendMessageW(p.window, WM_COMMAND, Some(WPARAM(COMPACT as usize)), None);
-                let mut shrunk = RECT::default();
-                GetWindowRect(p.window, &mut shrunk)?;
-                let mut visible = BOOL(1);
-                p.state.controller.IsVisible(&mut visible)?;
-                let compact =
-                    !visible.as_bool() && shrunk.bottom - shrunk.top < normal.bottom - normal.top;
-                SendMessageW(p.window, WM_COMMAND, Some(WPARAM(COMPACT as usize)), None);
-                p.state.controller.IsVisible(&mut visible)?;
                 let area = work_area(p.window)?;
                 p.flick(-100, -100)?;
                 let mut nw = RECT::default();
@@ -645,8 +692,6 @@ impl App {
                     && (area.bottom - se.bottom - dy).abs() <= 1;
                 self.smoke_results["floating_video_native_window_pass"] =
                     (parent == p.window && topmost && IsWindowVisible(p.window).as_bool()).into();
-                self.smoke_results["floating_video_minimize_restore_pass"] =
-                    (compact && visible.as_bool()).into();
                 self.smoke_results["floating_video_corner_placement_pass"] = corners.into();
                 let web = p.web.clone();
                 let hwnd = self.hwnd;
@@ -709,7 +754,6 @@ impl App {
                 if focused_smoke() {
                     let pass = [
                         "floating_video_native_window_pass",
-                        "floating_video_minimize_restore_pass",
                         "floating_video_corner_placement_pass",
                         "floating_video_gesture_channel_pass",
                         "floating_video_playback_controls_pass",

@@ -39,7 +39,7 @@ fn web_url(item: &Value) -> Exchange<&str> {
     Ok(url)
 }
 
-fn import(db: &mut Connection, current: i64, data: &[u8], path: &Path) -> Exchange<usize> {
+fn import(db: &mut Connection, current: i64, data: &[u8], path: &Path) -> Exchange<(usize, bool)> {
     let mut bundle: Value = serde_json::from_slice(data)?;
     let arc = bundle.get("sidebar").is_some();
     let mut names = std::collections::HashMap::new();
@@ -149,7 +149,7 @@ fn import(db: &mut Connection, current: i64, data: &[u8], path: &Path) -> Exchan
         return Err("The file contains no spaces.".into());
     }
     tx.commit()?;
-    Ok(imported)
+    Ok((imported, arc))
 }
 
 fn preset_gradient(colour: i64) -> Value {
@@ -200,7 +200,7 @@ fn export(db: &Connection, slot: i64) -> Exchange<Value> {
         })?;
     let mut profiles = Vec::new();
     {
-        let mut ps = tx.prepare("SELECT id,name FROM profiles ORDER BY id")?;
+        let mut ps = tx.prepare("SELECT id,name FROM ordered_profiles ORDER BY position,id")?;
         let mut profile_rows = ps.query([])?;
         while let Some(row) = profile_rows.next()? {
             let pid: i64 = row.get(0)?;
@@ -409,14 +409,30 @@ impl App {
                     return Err("The Spaces file exceeds 16 MB.".into());
                 }
                 if html {
+                    let summary = wide(&bookmarks_html::preview(&data, &self.spaces.profile_name)?);
+                    if MessageBoxW(
+                        Some(self.hwnd),
+                        PCWSTR(summary.as_ptr()),
+                        w!("Import bookmarks"),
+                        MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+                    ) != IDYES
+                    {
+                        return Ok("Import canceled.".to_owned());
+                    }
                     let count =
                         bookmarks_html::import(&mut self.library, self.spaces.profile, &data)?;
                     self.load_chrome_bookmarks()?;
                     self.layout();
                     return Ok(format!("Imported {count} bookmarks."));
                 }
-                let count = import(&mut self.library, self.spaces.profile, &data, &path)?;
+                let (count, arc) = import(&mut self.library, self.spaces.profile, &data, &path)?;
                 self.workspace.shelves.load(&self.library)?;
+                if arc {
+                    self.reveal_settings_control(
+                        Page::Spaces,
+                        setting_controls::Setting::Workspace(workspace_settings::Item::ArcSetup),
+                    )?;
+                }
                 Ok(format!("Imported {count} spaces."))
             }
         })();
@@ -453,7 +469,7 @@ mod tests {
                 Path::new("spaces.json")
             )
             .unwrap(),
-            3
+            (3, false)
         );
         let bundle = export(&db, 1).unwrap();
         assert_eq!(bundle["format"], "search-spaces");

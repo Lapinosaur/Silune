@@ -6,6 +6,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
 pub(crate) const PLAY: i32 = 9420;
 pub(crate) const VISIT: i32 = 9421;
+pub(crate) const DISMISS: i32 = 9422;
 pub(crate) const FLIGHT_TIMER: usize = 31;
 
 #[derive(Default)]
@@ -13,7 +14,7 @@ pub(crate) struct State {
     overlay: Option<HWND>,
     pending_check: bool,
     audible: Vec<u64>,
-    paused: Option<u64>,
+    paused: std::collections::BTreeSet<u64>,
     flight: Option<(Instant, (f32, f32), bool)>,
 }
 pub(crate) unsafe fn attach_player(web: &ICoreWebView2, hwnd: HWND, id: u64) -> Result<()> {
@@ -33,99 +34,167 @@ pub(crate) unsafe fn attach_player(web: &ICoreWebView2, hwnd: HWND, id: u64) -> 
         &mut 0,
     )
 }
+impl State {
+    pub(crate) fn forget(&mut self, id: u64) {
+        self.paused.remove(&id);
+        self.audible.retain(|tab| *tab != id);
+    }
+}
 impl App {
-    pub(crate) fn update_sound(&mut self, id: u64, active: bool) {
-        self.media_chrome.audible.retain(|t| *t != id);
+    pub(crate) unsafe fn update_sound(&mut self, id: u64, active: bool) {
         if active {
+            self.forget_player_pause(id);
+            self.media_chrome.forget(id);
             self.media_chrome.audible.push(id);
-            if self.media_chrome.paused == Some(id) {
-                self.media_chrome.paused = None;
+        } else if !self.media_chrome.paused.contains(&id) {
+            self.media_chrome.audible.retain(|tab| *tab != id);
+        }
+    }
+    pub(crate) unsafe fn release_player_pauses(&mut self) {
+        let paused: Vec<_> = self.media_chrome.paused.iter().copied().collect();
+        for id in paused {
+            self.forget_player_pause(id);
+        }
+    }
+    pub(crate) unsafe fn forget_player_pause(&mut self, id: u64) {
+        if self.media_chrome.paused.remove(&id) {
+            self.media_chrome.forget(id);
+            if let Some(tab) = self.pages().find(|t| t.id == id) {
+                if let Some(web) = &tab.web {
+                    let _ = tab.player_documents.apply(web, "forget");
+                }
             }
         }
     }
-    fn player(&self) -> Option<(&Tab, bool)> {
-        if !self.visual.on(Item::Player) || !self.expanded_column() || self.settings_open {
-            return None;
+    fn player_rows(&self) -> Vec<&Tab> {
+        if !self.visual.on(Item::Player)
+            || !self.expanded_column()
+            || self.settings_open
+            || self.media_chrome.audible.is_empty()
+        {
+            return vec![];
         }
-        let active = self.current()?.id;
         self.media_chrome
             .audible
             .iter()
             .rev()
-            .map(|i| (*i, true))
-            .chain(self.media_chrome.paused.map(|i| (i, false)))
-            .filter(|(id, _)| *id != active)
-            .find_map(|(id, playing)| {
+            .filter(|id| {
+                !self.visible_in_deck(**id)
+                    && self.system_float != Some(**id)
+                    && self.floating_video.as_ref().is_none_or(|p| p.id != **id)
+            })
+            .filter_map(|id| {
                 self.tabs
                     .iter()
-                    .find(|t| t.id == id && t.web.is_some())
-                    .map(|t| (t, playing))
+                    .chain(self.spaces.parked.values().flat_map(|d| &d.tabs))
+                    .find(|t| t.id == *id && t.web.is_some() && !t.rest.asleep())
             })
+            .take(((self.height - self.rows_top() - 100.) / 34.).max(0.) as usize)
+            .collect()
     }
-    fn player_bounds(&self) -> D2D_RECT_F {
+    fn player_bounds(&self, index: usize, count: usize) -> D2D_RECT_F {
+        let top = self.height - 102. - 34. * (count - index - 1) as f32;
         rect(
             self.column_origin() + 10.,
-            self.height - 102.,
+            top,
             self.column_origin() + self.side_width() - 10.,
-            self.height - 72.,
+            top + 30.,
         )
     }
     pub(crate) fn player_height(&self) -> f32 {
-        if self.player().is_some() {
-            34.
-        } else {
-            0.
+        self.player_rows().len() as f32 * 34.
+    }
+    pub(crate) fn player_target(&self, x: f32, y: f32) -> Option<(u64, i32)> {
+        let rows = self.player_rows();
+        for (index, tab) in rows.iter().enumerate() {
+            let r = self.player_bounds(index, rows.len());
+            if x < r.left || x >= r.right || y < r.top || y >= r.bottom {
+                continue;
+            }
+            let action = if x >= r.right - 28. {
+                PLAY
+            } else if x >= r.right - 52. && self.media_chrome.paused.contains(&tab.id) {
+                DISMISS
+            } else {
+                VISIT
+            };
+            return Some((tab.id, action));
         }
+        None
     }
     pub(crate) fn player_hit(&self, x: f32, y: f32) -> Option<i32> {
-        self.player()?;
-        let r = self.player_bounds();
-        (x >= r.left && x < r.right && y >= r.top && y < r.bottom).then_some(if x < r.left + 34. {
-            PLAY
-        } else {
-            VISIT
-        })
+        self.player_target(x, y).map(|(_, action)| action)
     }
-    pub(crate) unsafe fn player_action(&mut self, visit: bool) -> Result<()> {
-        let Some((t, playing)) = self.player() else {
-            return Ok(());
-        };
-        let id = t.id;
-        if visit {
-            if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
-                self.action(Action::Select(index))?;
+    pub(crate) unsafe fn player_action(&mut self, id: u64, action: i32) -> Result<()> {
+        match action {
+            VISIT => {
+                self.forget_player_pause(id);
+                let parked = self
+                    .spaces
+                    .parked
+                    .iter()
+                    .find(|(_, deck)| deck.tabs.iter().any(|t| t.id == id))
+                    .map(|(space, _)| *space);
+                if let Some(space) = parked {
+                    self.switch_space(space)?;
+                }
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+                    self.action(Action::Select(index))?;
+                }
             }
-        } else if let Some(web) = &t.web {
-            let action = if playing {
-                include_str!("../target/web/pause-playing-media.js")
-            } else {
-                include_str!("../target/web/resume-paused-media.js")
-            };
-            web.ExecuteScript(PCWSTR(wide(action).as_ptr()), None)?;
-            if playing {
-                self.media_chrome.paused = Some(id);
+            DISMISS => self.forget_player_pause(id),
+            PLAY => {
+                let pause = !self.media_chrome.paused.contains(&id);
+                if let Some(tab) = self.pages().find(|t| t.id == id) {
+                    if let Some(web) = &tab.web {
+                        tab.player_documents
+                            .apply(web, if pause { "pause" } else { "resume" })?;
+                    }
+                }
+                if pause {
+                    self.media_chrome.paused.insert(id);
+                }
             }
+            _ => {}
         }
         self.invalidate();
         Ok(())
     }
     pub(crate) unsafe fn paint_player(&self, ink: u32, wash: u32) {
-        if let Some((t, playing)) = self.player() {
+        let rows = self.player_rows();
+        for (index, tab) in rows.iter().enumerate() {
             let g = &self.graphics;
-            let r = self.player_bounds();
+            let r = self.player_bounds(index, rows.len());
             let cy = r.top + 15.;
-            let x = r.left + 16.;
+            let x = r.right - 14.;
             g.panel(r, 8., wash, 0.96);
-            if playing {
+            let icon = rect(r.left + 8., cy - 7.5, r.left + 23., cy + 7.5);
+            if let Some(bitmap) = tab
+                .icon
+                .for_pixels(15. * self.scale)
+                .filter(|_| !self.preferences.tab_letters)
+            {
+                g.favicon(bitmap, icon, 1.);
+            } else {
+                g.monogram(&tab.monogram(), icon, 10., ink);
+            }
+            let paused = self.media_chrome.paused.contains(&tab.id);
+            if paused {
+                g.icon(Icon::Close, x - 24., cy, 10., ink);
+                g.icon(Icon::Forward, x, cy, 13., ink);
+            } else {
                 for dx in [-3., 2.] {
                     g.panel(rect(x + dx, cy - 5., x + dx + 2., cy + 5.), 1., ink, 1.);
                 }
-            } else {
-                g.icon(Icon::Disclosure, x, cy, 13., ink);
             }
             g.text(
-                &t.title,
-                rect(r.left + 34., r.top, r.right - 8., r.bottom),
+                &tab.title,
+                rect(
+                    r.left + 29.,
+                    r.top,
+                    r.right - if paused { 52. } else { 28. },
+                    r.bottom,
+                ),
                 12.,
                 ink,
             );
@@ -269,12 +338,13 @@ unsafe extern "system" fn badge_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
             let clear = CreateSolidBrush(COLORREF(0xff00ff));
             FillRect(dc, &r, clear);
             let _ = DeleteObject(clear.into());
-            let blue = CreateSolidBrush(COLORREF(0xb7651a));
-            let old = SelectObject(dc, blue.into());
+            let (accent, on_accent) = native_bubbles::palette().accent();
+            let fill = CreateSolidBrush(accent);
+            let old = SelectObject(dc, fill.into());
             let _ = Ellipse(dc, 0, 0, r.right, r.bottom);
             SelectObject(dc, old);
-            let _ = DeleteObject(blue.into());
-            let pen = CreatePen(PS_SOLID, (r.right / 9).max(1), COLORREF(0xffffff));
+            let _ = DeleteObject(fill.into());
+            let pen = CreatePen(PS_SOLID, (r.right / 9).max(1), on_accent);
             let old = SelectObject(dc, pen.into());
             let s = |v: i32| v * r.right / 22;
             if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
@@ -302,24 +372,22 @@ impl App {
         let other = (original + 1) % self.tabs.len();
         let id = self.tabs[other].id;
         self.update_sound(id, true);
-        let r = self.player_bounds();
-        let mut ok = self.player_hit(r.left + 10., r.top + 10.) == Some(PLAY)
+        let r = self.player_bounds(0, 1);
+        let mut ok = self.player_hit(r.right - 12., r.top + 10.) == Some(PLAY)
             && self.player_hit(r.left + 44., r.top + 10.) == Some(VISIT);
-        self.player_action(false)?;
+        self.player_action(id, PLAY)?;
         self.update_sound(id, false);
-        ok &= self
-            .player()
-            .is_some_and(|(tab, playing)| tab.id == id && !playing);
-        self.player_action(false)?;
-        self.player_action(true)?;
-        ok &= self.active == other && self.player().is_none();
+        ok &=
+            self.player_rows().iter().any(|t| t.id == id) && self.media_chrome.paused.contains(&id);
+        self.player_action(id, PLAY)?;
+        self.player_action(id, VISIT)?;
+        ok &= self.active == other && self.player_rows().is_empty();
         self.action(Action::Select(original))?;
-        self.media_chrome.audible.clear();
-        self.media_chrome.paused = None;
+        self.media_chrome.forget(id);
         self.smoke_results["sidebar_player_controls_pass"] = ok.into();
         let original_motion = self.motion;
         self.motion = true;
-        Item::DownloadMotion.activate(self)?;
+        Item::DownloadMotion.activate(self, 0., 0.)?;
         self.download_motion(false);
         let active = self
             .media_chrome
@@ -342,7 +410,7 @@ impl App {
             .media_chrome
             .overlay
             .is_some_and(|b| !IsWindowVisible(b).as_bool());
-        Item::DownloadMotion.activate(self)?;
+        Item::DownloadMotion.activate(self, 0., 0.)?;
         self.motion = original_motion;
         self.smoke_results["download_animation_stages"] = serde_json::json!({"active":active,"checked":checked,"hidden":hidden,"created":self.media_chrome.overlay.is_some()});
         self.smoke_results["download_animation_overlay_pass"] =

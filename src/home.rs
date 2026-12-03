@@ -62,6 +62,14 @@ pub const BACKGROUNDS: &[Background] = &[
         angle: 0.,
     },
 ];
+pub(crate) fn plain_colour(dark: bool) -> u32 {
+    if dark {
+        0x1c1c1c
+    } else {
+        0xffffff
+    }
+}
+
 pub const CUSTOM: usize = BACKGROUNDS.len() - 2;
 pub const IMAGE: usize = BACKGROUNDS.len() - 1;
 
@@ -69,13 +77,36 @@ pub const IMAGE: usize = BACKGROUNDS.len() - 1;
 pub fn control_style(prefs: &crate::Preferences) -> String {
     let (inline, block) = prefs.density.padding();
     let scheme = if prefs.dark { "dark" } else { "light" };
-    format!(":root{{--control-inline:{inline}px;--control-block:{block}px;--card-inline:calc(2 * var(--control-inline));color-scheme:{scheme}}}")
+    use std::fmt::Write;
+    let palette = crate::native_bubbles::palette();
+    let (accent, on_accent) = palette.accent();
+    let mut css = format!(":root{{--control-inline:{inline}px;--control-block:{block}px;--card-inline:calc(2 * var(--control-inline));color-scheme:{scheme};");
+    for (token, value) in [
+        ("page-ground", palette.background),
+        ("page-surface", palette.edit),
+        ("page-ink", palette.text),
+        ("page-muted", palette.secondary),
+        ("page-edge", palette.border),
+        ("page-hover", palette.hover),
+        ("page-selected", palette.selection_surface()),
+        ("page-accent", accent),
+        ("page-on-accent", on_accent),
+    ] {
+        let bgr = value.0.to_le_bytes();
+        let _ = write!(
+            css,
+            "--{token}:#{:02x}{:02x}{:02x};",
+            bgr[0], bgr[1], bgr[2]
+        );
+    }
+    css.push('}');
+    css
 }
 
 impl crate::App {
     pub(crate) unsafe fn refresh_page_controls(&self) -> windows::core::Result<()> {
         let css = control_style(&self.preferences);
-        let script=format!("document.getElementById('aeris-control-style')?.replaceChildren(document.createTextNode({}))",serde_json::json!(css));
+        let script=format!("if(location.href==='about:blank')document.getElementById('aeris-control-style')?.replaceChildren(document.createTextNode({}))",serde_json::json!(css));
         let wide = crate::wide(&script);
         for t in self
             .pages()
@@ -138,6 +169,19 @@ pub fn document(
     tiles: &str,
     control_style: &str,
 ) -> String {
+    let paint = background_paint(background, visual, dark, image);
+    let stylesheet = crate::components::INTERNAL_PAGE_CSS;
+    format!(
+        r#"<!doctype html><html lang=en><meta charset=utf-8><title>New tab</title><style>{stylesheet}html{{min-height:100%;background:{paint}}}</style><style id=aeris-control-style>{control_style}</style><nav class=home-tiles aria-label="Home sites">{tiles}</nav>"#
+    )
+}
+
+pub(super) fn background_paint(
+    background: usize,
+    visual: &crate::visual_settings::Visual,
+    dark: bool,
+    image: Option<&str>,
+) -> String {
     let b = visual.background(background);
     let paint = if background == IMAGE {
         image.map_or_else(
@@ -145,7 +189,7 @@ pub fn document(
             |data| format!("center / cover no-repeat url('data:image/jpeg;base64,{data}')"),
         )
     } else if background == 0 {
-        if dark { "#1c1c1c" } else { "white" }.to_owned()
+        "var(--page-ground, Canvas)".to_owned()
     } else {
         format!(
             "linear-gradient({}deg,#{:06x},#{:06x})",
@@ -158,14 +202,10 @@ pub fn document(
             .clamp(0, 100) as f32
             / 100.;
     let ground = if dark { "28,28,28" } else { "255,255,255" };
-    let paint = if background != 0 && alpha > 0. {
+    if background != 0 && alpha > 0. {
         let tint = format!("rgba({ground},{alpha})");
         format!("linear-gradient({tint},{tint}),{paint}")
     } else {
         paint
-    };
-    let stylesheet = include_str!("internal-pages.css");
-    format!(
-        r#"<!doctype html><html lang=en><meta charset=utf-8><title>New tab</title><style>{stylesheet}html{{min-height:100%;background:{paint}}}</style><style id=aeris-control-style>{control_style}</style><nav class=home-tiles aria-label="Home sites">{tiles}</nav>"#
-    )
+    }
 }

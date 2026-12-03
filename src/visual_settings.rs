@@ -3,7 +3,6 @@ use crate::components::Value;
 use crate::*;
 use rusqlite::params;
 use std::collections::BTreeMap;
-use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Item {
@@ -13,10 +12,11 @@ pub enum Item {
     DarkenPages,
     FadeScrollbars,
     TabLayout,
+    FirmDetach,
+    WrapRows,
     InspectorAppearance,
     Player,
     SystemPlayer,
-    FloatMinimize,
     FloatFlick,
     HoldHistory,
     DownloadMotion,
@@ -32,6 +32,7 @@ pub enum Item {
     BookmarksHome,
     SystemTheme,
     LoadingLine,
+    ReadingProgress,
     ToolbarLeft,
     SidebarButton,
     Cards,
@@ -52,7 +53,7 @@ pub enum Item {
     GradientTo,
     Angle,
     Intensity,
-    RemoveImage,
+    ChooseImage,
 }
 impl Item {
     pub fn label(self) -> &'static str {
@@ -63,12 +64,13 @@ impl Item {
             Self::DarkenPages => "Darken pages that stay light",
             Self::FadeScrollbars => "Fade scroll bars when scrolling stops",
             Self::TabLayout => "Tab layout",
+            Self::FirmDetach => "Tab detachment sensitivity",
+            Self::WrapRows => "Wrap tabs into rows on hover or focus",
             Self::InspectorAppearance => "Web Inspector appearance",
-            Self::Player => "What’s playing in other tabs",
-            Self::SystemPlayer => "The floating video",
-            Self::FloatMinimize => "Minimize the floating video",
+            Self::Player => "Show media playing in other tabs",
+            Self::SystemPlayer => "Floating video player",
             Self::FloatFlick => "Flick the floating video to a corner",
-            Self::HoldHistory => "Hold Back or Forward to pick from history",
+            Self::HoldHistory => "Hold Back or Forward to show history",
             Self::DownloadMotion => "Animate downloads",
             Self::PowerSaver => "Save power in Energy Saver",
             Self::FoldIcons => "Fold to icons",
@@ -81,7 +83,8 @@ impl Item {
             Self::BookmarksIcons => "Bookmark icons only",
             Self::BookmarksHome => "Bookmarks on new tabs only",
             Self::SystemTheme => "Follow Windows appearance",
-            Self::LoadingLine => "Loading line along the page’s top",
+            Self::ReadingProgress => "Show reading progress in tabs",
+            Self::LoadingLine => "Show loading progress at the top of the page",
             Self::ToolbarLeft => "Back, forward and reload on the left",
             Self::SidebarButton => "Sidebar button",
             Self::Cards => "The page as a card",
@@ -97,12 +100,12 @@ impl Item {
             Self::Extensions => "Show Extensions button",
             Self::Bookmarks => "Show Bookmarks button",
             Self::Profile => "Show Profile button",
-            Self::Solid => "Solid colour",
-            Self::GradientFrom => "Gradient start colour",
-            Self::GradientTo => "Gradient end colour",
-            Self::Angle => "Gradient angle",
-            Self::Intensity => "Background intensity",
-            Self::RemoveImage => "Remove home image",
+            Self::Solid => "Use one background colour",
+            Self::GradientFrom => "First colour in the blend",
+            Self::GradientTo => "Second colour in the blend",
+            Self::Angle => "Direction of the colour blend",
+            Self::Intensity => "How strongly the background shows",
+            Self::ChooseImage => "Home image",
         }
     }
     fn key(self) -> &'static str {
@@ -113,10 +116,11 @@ impl Item {
             Self::DarkenPages => "pages.dusk",
             Self::FadeScrollbars => "scrollbars.fade",
             Self::TabLayout => "tabs.layout",
+            Self::FirmDetach => "tabs.firmDetach",
+            Self::WrapRows => "tabs.wrapRows",
             Self::InspectorAppearance => "inspector.colors",
             Self::Player => "sidebar.player",
             Self::SystemPlayer => "float.style",
-            Self::FloatMinimize => "float.minimize",
             Self::FloatFlick => "float.flicks",
             Self::HoldHistory => "swipe.history",
             Self::DownloadMotion => "motion.downloads",
@@ -132,6 +136,7 @@ impl Item {
             Self::BookmarksHome => "bookmarks.newTabOnly",
             Self::SystemTheme => "look.system",
             Self::LoadingLine => "fold.loadingLine",
+            Self::ReadingProgress => "tabs.readingProgress",
             Self::ToolbarLeft => "toolbar.left",
             Self::SidebarButton => "sidebar.foldButton",
             Self::Cards => "layout.cards",
@@ -152,16 +157,19 @@ impl Item {
             Self::GradientTo => "home.gradient.to",
             Self::Angle => "home.angle",
             Self::Intensity => "home.intensity",
-            Self::RemoveImage => "home.remove",
+            Self::ChooseImage => "home.image.choose",
         }
     }
     fn initial(self) -> i64 {
         match self {
-            Self::FloatMinimize
-            | Self::FloatFlick
+            Self::FloatFlick
             | Self::HoldHistory
             | Self::Player
             | Self::Cards
+            | Self::ReadingProgress
+            | Self::SystemTheme
+            | Self::WrapRows
+            | Self::ToolbarLeft
             | Self::PinCounts
             | Self::Back
             | Self::Forward
@@ -179,12 +187,12 @@ impl Item {
     }
     pub fn enabled(self, app: &App) -> bool {
         match self {
-            Self::FloatMinimize | Self::FloatFlick => !app.visual.on(Self::SystemPlayer),
+            Self::FloatFlick => !app.visual.on(Self::SystemPlayer),
             Self::InspectorAppearance => app.current().is_some_and(|t| t.web.is_some()),
             Self::DoorsUp | Self::AutoHide | Self::Slides | Self::FoldIcons | Self::NarrowIcons => {
                 !app.preferences.horizontal
             }
-            Self::RemoveImage => app.wallpaper.is_some(),
+            Self::WrapRows => app.preferences.horizontal,
             Self::AddressWidth => app.visual.on(Self::AddressShown) && app.preferences.horizontal,
             Self::AddressPlace => app.visual.on(Self::AddressShown) && !app.preferences.horizontal,
             Self::BookmarksSide => app.visual.on(Self::BookmarksBar) && !app.preferences.horizontal,
@@ -198,75 +206,163 @@ impl Item {
         match self {
             Self::SystemPlayer => Value::Text(
                 if v == 0 {
-                    "Search window"
+                    "Silune window"
                 } else {
-                    "System picture in picture"
+                    "System picture-in-picture"
                 }
                 .into(),
             ),
-            Self::TabLayout => {
-                Value::Text(["Top", "Left", "Right", "Icons only"][app.tab_layout_index()].into())
-            }
+            Self::FirmDetach => Value::Detach {
+                firm: v != 0,
+                travel: app.detach_trial.map(|s| s.1),
+            },
+            Self::Cards if app.compact_window_choices() => Value::Preview(
+                if v != 0 { "As a card" } else { "Edge to edge" }.into(),
+                crate::option_preview::Sample::PageFrame(v != 0),
+            ),
+            Self::TabLayout => Value::Preview(
+                ["Top", "Left", "Right", "Icons only"][app.tab_layout_index()].into(),
+                crate::option_preview::Sample::Tabs(app.tab_layout_index()),
+            ),
             Self::InspectorAppearance => Value::Text("DevTools preferences".into()),
             Self::AddressPlace => {
                 Value::Text(if v == 0 { "Sidebar" } else { "Above the page" }.into())
             }
             Self::AddressWidth => Value::Text(if v == 0 { "Small" } else { "Medium" }.into()),
-            Self::Solid => Value::Text(format!("#{v:06X}")),
+            Self::Solid => Value::Illustrated(
+                "Fill the page with this colour.",
+                format!("#{v:06X}"),
+                Some(crate::option_preview::Sample::Colour(v as u32)),
+            ),
             Self::GradientFrom | Self::GradientTo | Self::Angle => {
-                let b = app.current_gradient();
-                Value::Text(match self {
-                    Self::GradientFrom => format!("#{:06X}", b.start),
-                    Self::GradientTo => format!("#{:06X}", b.end),
-                    _ => format!("{}°", b.angle.round()),
-                })
+                let blend = app.current_gradient();
+                let (help, value) = match self {
+                    Self::GradientFrom => (
+                        "Colour where the blend begins.",
+                        format!("#{:06X}", blend.start),
+                    ),
+                    Self::GradientTo => (
+                        "Colour where the blend ends.",
+                        format!("#{:06X}", blend.end),
+                    ),
+                    _ => (
+                        "Rotate the blend across the page.",
+                        format!("{}°", blend.angle.round()),
+                    ),
+                };
+                Value::Illustrated(
+                    help,
+                    value,
+                    Some(match self {
+                        Self::GradientFrom | Self::GradientTo => {
+                            crate::option_preview::Sample::BlendStop(
+                                blend,
+                                self == Self::GradientFrom,
+                            )
+                        }
+                        _ => crate::option_preview::Sample::BlendDirection(blend),
+                    }),
+                )
             }
-            Self::Intensity => Value::Text(format!("{v}%")),
-            Self::RemoveImage => Value::Text(
-                if app.wallpaper.is_some() {
-                    "Remove"
+            Self::Intensity => Value::Illustrated(
+                "0% hides the background. 100% shows its full colour.",
+                String::new(),
+                app.background_sample(if app.preferences.background == 0 {
+                    app.preferences.previous_background.max(1)
                 } else {
-                    "No image"
+                    app.preferences.background
+                }),
+            ),
+            Self::ChooseImage => Value::Illustrated(
+                "Use a photo from your computer.",
+                if app.wallpaper.is_some() {
+                    "Manage…"
+                } else {
+                    "Upload…"
                 }
                 .into(),
+                app.background_sample(home::IMAGE),
             ),
             _ => Value::Toggle(v != 0),
         }
     }
-    pub unsafe fn activate(self, app: &mut App) -> Result<()> {
+    pub unsafe fn activate(self, app: &mut App, x: f32, y: f32) -> Result<()> {
         match self {
+            Self::WrapRows => app.toggle_strip_wrap()?,
+            Self::FirmDetach => {
+                if let Some(i) = app.choose_samples(
+                    x,
+                    y,
+                    ["Standard", "Firm"].into_iter().map(|label| (label, None)),
+                    usize::from(app.visual.on(self)),
+                )? {
+                    app.store_visual(&[(self, i as i64)])?;
+                }
+            }
+            Self::Cards if app.compact_window_choices() => {
+                let current = usize::from(!app.visual.on(self));
+                if let Some(i) = app.choose_samples(
+                    x,
+                    y,
+                    ["As a card", "Edge to edge"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, label)| {
+                            (
+                                label,
+                                Some(crate::option_preview::Sample::PageFrame(i == 0)),
+                            )
+                        }),
+                    current,
+                )? {
+                    app.store_visual(&[(self, i64::from(i == 0))])?;
+                    app.apply_visual();
+                }
+            }
             Self::TabLayout => {
                 let options = ["Top", "Left", "Right", "Icons only"];
-                let mut cursor = POINT::default();
-                GetCursorPos(&mut cursor)?;
-                ScreenToClient(app.hwnd, &mut cursor).ok()?;
-                if let Some(i) = app.choose(
-                    cursor.x as f32 / app.scale,
-                    cursor.y as f32 / app.scale,
-                    options.into_iter(),
-                    options[app.tab_layout_index()],
+                if let Some(i) = app.choose_samples(
+                    x,
+                    y,
+                    options
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, label)| (label, Some(crate::option_preview::Sample::Tabs(i)))),
+                    app.tab_layout_index(),
                 )? {
                     app.select_tab_layout(i)?;
                 }
             }
             Self::InspectorAppearance => {
-                if let Some(web) = app.current().and_then(|t| t.web.clone()) {
+                if let Some((id, web)) = app.current().and_then(|t| Some((t.id, t.web.clone()?))) {
                     let reply=MessageBoxW(Some(app.hwnd),w!("In DevTools, press F1 and choose Preferences > Appearance > Theme. Choose Dark to keep the inspector dark independently of the browser, or select a Chromium editor theme."),w!("Web Inspector appearance"),MB_OKCANCEL | MB_ICONINFORMATION);
                     if reply == IDOK {
                         app.action(Action::Settings)?;
-                        web.OpenDevToolsWindow()?;
+                        crate::page_activity::open_inspector(id, &web)?;
                     }
                 }
             }
-            Self::RemoveImage => {
-                app.library
-                    .execute("DELETE FROM wallpaper WHERE id=1", [])
-                    .map_err(spaces::database_error)?;
-                app.wallpaper = None;
-                if app.preferences.background == home::IMAGE {
-                    app.preferences.background = 0;
+            Self::ChooseImage => {
+                if app.wallpaper.is_some() {
+                    match app.choose_symbols(
+                        x,
+                        y,
+                        [
+                            ("Replace image…", Some(include_str!("../assets/upload.svg"))),
+                            ("Remove image", None),
+                        ]
+                        .into_iter(),
+                        None,
+                    )? {
+                        Some(0) => {}
+                        Some(1) => return app.remove_home_image(),
+                        _ => return Ok(()),
+                    }
                 }
-                app.refresh_home_theme()?;
+                if app.choose_wallpaper()? {
+                    app.preferences.background = home::IMAGE;
+                    app.refresh_home_theme()?;
+                }
             }
             Self::Solid | Self::GradientFrom | Self::GradientTo => {
                 let base = app.current_gradient();
@@ -275,9 +371,17 @@ impl Item {
                     Self::GradientFrom => base.start,
                     _ => base.end,
                 };
-                if let Some(rgb) = pick_colour(app.hwnd, initial) {
+                let preview = match self {
+                    Self::GradientFrom => color_picker::Preview::Start(base),
+                    Self::GradientTo => color_picker::Preview::End(base),
+                    _ => color_picker::Preview::Solid,
+                };
+                let recent = app.visual.recent_colours();
+                if let Some(rgb) =
+                    color_picker::choose(app.hwnd, self.label(), initial, preview, &recent)?
+                {
                     if self == Self::Solid {
-                        app.store_visual(&[(self, i64::from(rgb))])?;
+                        app.write_visual(&[(self, i64::from(rgb))], Some(rgb))?;
                         app.preferences.background = 1;
                     } else {
                         let mut b = base;
@@ -286,18 +390,22 @@ impl Item {
                         } else {
                             b.end = rgb;
                         }
-                        app.set_gradient(b)?;
+                        app.set_gradient(b, Some(rgb))?;
                     }
                     app.refresh_home_theme()?;
                 }
             }
-            Self::Angle | Self::Intensity => {
-                let v = if self == Self::Angle {
-                    app.current_gradient().angle as i64
-                } else {
-                    app.visual.number(self)
-                };
-                app.ask_name(NameTarget::ThemeNumber(self), &v.to_string())?;
+            Self::Angle => {
+                let mut gradient = app.current_gradient();
+                if let Some(angle) = color_picker::direction::choose(app.hwnd, gradient)? {
+                    gradient.angle = angle;
+                    app.set_gradient(gradient, None)?;
+                    app.refresh_home_theme()?;
+                }
+            }
+            Self::Intensity => {}
+            Self::SystemTheme => {
+                app.save_appearance(!app.visual.on(self), app.preferences.dark)?;
             }
             _ => {
                 app.store_visual(&[(self, i64::from(!app.visual.on(self)))])?;
@@ -307,9 +415,6 @@ impl Item {
                         app.apply_page_appearance(tab)?;
                     }
                 }
-                if self == Self::SystemTheme {
-                    app.follow_windows_appearance()?;
-                }
             }
         }
         app.invalidate();
@@ -317,27 +422,25 @@ impl Item {
     }
 }
 
-fn swap_rgb(rgb: u32) -> u32 {
-    ((rgb & 255) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 255)
-}
-unsafe fn pick_colour(owner: HWND, rgb: u32) -> Option<u32> {
-    let mut custom = [COLORREF(0xffffff); 16];
-    let mut dlg = CHOOSECOLORW {
-        lStructSize: size_of::<CHOOSECOLORW>() as u32,
-        hwndOwner: owner,
-        rgbResult: COLORREF(swap_rgb(rgb)),
-        lpCustColors: custom.as_mut_ptr(),
-        Flags: CC_FULLOPEN | CC_RGBINIT,
-        ..Default::default()
-    };
-    ChooseColorW(&mut dlg)
-        .as_bool()
-        .then(|| swap_rgb(dlg.rgbResult.0))
-}
-
 #[derive(Default, Clone, Eq, PartialEq)]
 pub struct Visual(BTreeMap<String, i64>);
+const COLOUR_HISTORY: [&str; 6] = [
+    "home.recent.0",
+    "home.recent.1",
+    "home.recent.2",
+    "home.recent.3",
+    "home.recent.4",
+    "home.recent.5",
+];
 impl Visual {
+    fn recent_colours(&self) -> Vec<u32> {
+        COLOUR_HISTORY
+            .iter()
+            .filter_map(|k| self.0.get(*k).copied())
+            .filter(|v| (0..=0xffffff).contains(v))
+            .map(|v| v as u32)
+            .collect()
+    }
     pub fn load(db: &rusqlite::Connection) -> rusqlite::Result<Self> {
         let mut stmt = db.prepare("SELECT key,value FROM visual_preferences")?;
         let rows = stmt
@@ -370,46 +473,115 @@ impl Visual {
 }
 impl App {
     pub(crate) unsafe fn init_visual(&mut self) -> Result<()> {
-        self.library.execute_batch("CREATE TABLE IF NOT EXISTS visual_preferences(key TEXT PRIMARY KEY,value INTEGER NOT NULL)").map_err(spaces::database_error)?;
+        // Older releases kept the manual colour in the primary window's saved session.
+        self.library.execute_batch(
+            "CREATE TABLE IF NOT EXISTS visual_preferences(key TEXT PRIMARY KEY,value INTEGER NOT NULL);
+             INSERT OR IGNORE INTO visual_preferences(key,value)
+             SELECT 'look.system',0 FROM session WHERE id=1 AND json_type(CASE WHEN json_valid(state) THEN state END,'$.dark') IN ('true','false');
+             INSERT OR IGNORE INTO visual_preferences(key,value) VALUES ('look.system',1);
+             INSERT OR IGNORE INTO visual_preferences(key,value)
+             SELECT 'look.manualDark',json_extract(state,'$.dark') FROM session WHERE id=1
+             AND json_type(CASE WHEN json_valid(state) THEN state END,'$.dark') IN ('true','false');",
+        ).map_err(spaces::database_error)?;
         self.visual = Visual::load(&self.library).map_err(spaces::database_error)?;
         self.sync_effects();
-        Ok(())
+        self.follow_windows_appearance()
     }
     pub(crate) unsafe fn reload_visual(&mut self) -> Result<()> {
         let next = Visual::load(&self.library).map_err(spaces::database_error)?;
         if next != self.visual {
             self.visual = next;
-            for tab in self.pages() {
-                self.apply_page_appearance(tab)?;
-            }
-            self.apply_visual();
+            let previous_dark = self.preferences.dark;
             self.follow_windows_appearance()?;
-            self.refresh_home_theme()?;
+            self.apply_visual();
+            if self.preferences.dark == previous_dark {
+                for tab in self.pages() {
+                    self.apply_page_appearance(tab)?;
+                }
+                self.refresh_home_theme()?;
+            }
         }
         Ok(())
     }
     pub(crate) fn store_visual(&mut self, changes: &[(Item, i64)]) -> Result<()> {
+        self.write_visual(changes, None)
+    }
+    fn write_visual(&mut self, changes: &[(Item, i64)], recent: Option<u32>) -> Result<()> {
         let tx = self.library.transaction().map_err(spaces::database_error)?;
         for (item, value) in changes {
             tx.execute("INSERT INTO visual_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![item.key(),value]).map_err(spaces::database_error)?;
         }
+        // Merge the strip inside the same write transaction as the theme setting.
+        let history = if let Some(rgb) = recent {
+            let mut history = vec![i64::from(rgb)];
+            let mut list=tx.prepare_cached("SELECT value FROM visual_preferences WHERE key GLOB 'home.recent.[0-5]' AND value BETWEEN 0 AND 16777215 ORDER BY key").map_err(spaces::database_error)?;
+            let rows = list
+                .query_map([], |r| r.get::<_, i64>(0))
+                .map_err(spaces::database_error)?;
+            for value in rows {
+                let value = value.map_err(spaces::database_error)?;
+                if !history.contains(&value) && history.len() < COLOUR_HISTORY.len() {
+                    history.push(value);
+                }
+            }
+            for (key, value) in COLOUR_HISTORY.iter().zip(&history) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO visual_preferences(key,value) VALUES(?,?)",
+                    params![key, value],
+                )
+                .map_err(spaces::database_error)?;
+            }
+            history
+        } else {
+            Vec::new()
+        };
         tx.commit().map_err(spaces::database_error)?;
+        for (key, value) in COLOUR_HISTORY.iter().zip(history) {
+            self.visual.0.insert((*key).into(), value);
+        }
         for (item, value) in changes {
             self.visual.0.insert(item.key().into(), *value);
         }
         Ok(())
     }
     pub(crate) unsafe fn refresh_home_theme(&mut self) -> Result<()> {
-        let ids: Vec<_> = self
+        if self.refresh_chrome_palette() {
+            self.refresh_page_controls()?;
+            if self.glance_visible() {
+                self.refresh_glance()?;
+            }
+        }
+        if self
             .pages()
-            .filter(|t| t.url == navigation::HOME && t.web.is_some())
-            .map(|t| t.id)
-            .collect();
-        for id in ids {
-            self.navigate_tab(id)?;
+            .any(|t| t.url == navigation::HOME && t.web.is_some())
+        {
+            let paint = home::background_paint(
+                self.preferences.background,
+                &self.visual,
+                self.preferences.dark,
+                self.wallpaper.as_ref().map(|w| w.encoded.as_str()),
+            );
+            let script = wide(&format!("if(location.href==='about:blank' && document.querySelector('.home-tiles'))document.documentElement.style.background={}", serde_json::json!(paint)));
+            for web in self
+                .pages()
+                .filter(|t| t.url == navigation::HOME)
+                .filter_map(|t| t.web.as_ref())
+            {
+                web.ExecuteScript(PCWSTR(script.as_ptr()), None)?;
+            }
         }
         self.invalidate();
         Ok(())
+    }
+    unsafe fn remove_home_image(&mut self) -> Result<()> {
+        self.library
+            .execute("DELETE FROM wallpaper WHERE id=1", [])
+            .map_err(spaces::database_error)?;
+        self.wallpaper = None;
+        if self.preferences.background == home::IMAGE {
+            self.preferences.background = 0;
+        }
+        self.refresh_home_theme()
     }
     fn current_gradient(&self) -> home::Background {
         match self.preferences.background {
@@ -417,46 +589,82 @@ impl App {
             _ => self.visual.background(home::CUSTOM),
         }
     }
-    fn set_gradient(&mut self, b: home::Background) -> Result<()> {
-        self.store_visual(&[
-            (Item::GradientFrom, b.start.into()),
-            (Item::GradientTo, b.end.into()),
-            (Item::Angle, b.angle.round() as i64),
-        ])?;
+    fn set_gradient(&mut self, b: home::Background, recent: Option<u32>) -> Result<()> {
+        self.write_visual(
+            &[
+                (Item::GradientFrom, b.start.into()),
+                (Item::GradientTo, b.end.into()),
+                (Item::Angle, b.angle.round() as i64),
+            ],
+            recent,
+        )?;
         self.preferences.background = home::CUSTOM;
         Ok(())
     }
-    pub(crate) unsafe fn set_theme_number(&mut self, item: Item, text: &str) -> Result<()> {
-        let max = if item == Item::Angle { 360 } else { 100 };
-        let Some(n) = text
-            .trim()
-            .parse::<i64>()
-            .ok()
-            .filter(|v| (0..=max).contains(v))
-        else {
-            self.open_settings_page(Page::Themes)?;
-            return Err(Error::new(
-                E_INVALIDARG,
-                format!("Enter a whole number from 0 to {max}."),
-            ));
-        };
-        if item == Item::Angle {
-            let mut b = self.current_gradient();
-            b.angle = n as f32;
-            self.set_gradient(b)?;
-        } else {
-            self.store_visual(&[(Item::Intensity, n)])?;
+    pub(crate) fn intensity_value(&self) -> i64 {
+        self.intensity_drag
+            .map(|(_, _, v)| v)
+            .unwrap_or_else(|| self.visual.number(Item::Intensity))
+            .clamp(0, 100)
+    }
+    pub(crate) unsafe fn commit_intensity(&mut self, value: i64) -> Result<()> {
+        if value != self.visual.number(Item::Intensity) {
+            self.store_visual(&[(Item::Intensity, value)])?;
+            self.refresh_home_theme()?;
         }
-        self.refresh_home_theme()?;
-        self.open_settings_page(Page::Themes)
+        self.invalidate();
+        Ok(())
+    }
+    pub(crate) unsafe fn begin_intensity_drag(&mut self, l: LPARAM) -> bool {
+        if !self.settings_open || self.settings_search.active() {
+            return false;
+        }
+        let x = l.0 as i16 as f32 / self.scale;
+        let y = (l.0 >> 16) as i16 as f32 / self.scale;
+        let id = self.hit(x, y);
+        if !(4000..5000).contains(&id) {
+            return false;
+        }
+        let index = (id - 4000) as usize;
+        if self.visible_settings().get(index)
+            != Some(&setting_controls::Setting::Visual(Item::Intensity))
+        {
+            return false;
+        }
+        let r = self
+            .settings_card()
+            .intensity_track(index - self.settings_slice().start);
+        let y = y + self.page_top() - 8.;
+        if x < r.left - 8. || x > r.right + 8. || y < r.top || y > r.bottom {
+            return false;
+        }
+        self.settings_focus = id;
+        let _ = SetFocus(Some(self.hwnd));
+        self.intensity_drag = Some((r.left, r.right, -1));
+        SetCapture(self.hwnd);
+        self.move_intensity_drag(l);
+        true
+    }
+    pub(crate) unsafe fn move_intensity_drag(&mut self, l: LPARAM) {
+        if let Some((left, right, v)) = self.intensity_drag {
+            let x = l.0 as i16 as f32 / self.scale;
+            let next = (((x - left) / (right - left)).clamp(0., 1.) * 100.).round() as i64;
+            if next != v {
+                self.intensity_drag = Some((left, right, next));
+                self.invalidate();
+            }
+        }
     }
     unsafe fn apply_visual(&mut self) {
+        if !self.visual.on(Item::Player) {
+            self.release_player_pauses();
+        }
         if let Some(p) = &self.floating_video {
             p.refresh(self);
         }
         self.sync_effects();
         if self.visual.on(Item::ReduceMotion) {
-            self.glide = None;
+            self.effects.lens.clear();
         }
         self.reveal_active();
         self.layout();
@@ -470,13 +678,7 @@ impl App {
             usize::from(self.preferences.dark)
         };
         if let Some(index) = self.choose(x, y, options.into_iter(), options[current])? {
-            self.store_visual(&[(Item::SystemTheme, i64::from(index == 2))])?;
-            if index == 2 {
-                self.follow_windows_appearance()?;
-            } else if self.preferences.dark != (index == 1) {
-                self.action(Action::Theme)?;
-            }
-            self.invalidate();
+            self.save_appearance(index == 2, index == 1)?;
         }
         Ok(())
     }
@@ -485,35 +687,51 @@ impl App {
         let mut before = RECT::default();
         GetClientRect(self.host, &mut before)?;
         let mut checks = !self.visual.on(Item::Roomy);
-        Item::Roomy.activate(self)?;
+        Item::Roomy.activate(self, 0., 0.)?;
         checks &= self.pin_size() == 44. && self.row_step() == 38.;
-        Item::Roomy.activate(self)?;
-        Item::Cards.activate(self)?;
+        Item::Roomy.activate(self, 0., 0.)?;
+        Item::Cards.activate(self, 0., 0.)?;
         let mut expanded = RECT::default();
         GetClientRect(self.host, &mut expanded)?;
         checks &= self.card_gap() == 0. && expanded.bottom > before.bottom;
-        Item::Cards.activate(self)?;
-        Item::Back.activate(self)?;
+        Item::Cards.activate(self, 0., 0.)?;
+        Item::Back.activate(self, 0., 0.)?;
         checks &= self.nav_controls().all(|(id, _)| id != 20)
             && !Visual::load(&self.library)
                 .map_err(spaces::database_error)?
                 .on(Item::Back);
-        Item::Back.activate(self)?;
-        Item::ReduceMotion.activate(self)?;
+        Item::Back.activate(self, 0., 0.)?;
+        Item::ReduceMotion.activate(self, 0., 0.)?;
         checks &= !self.chrome_motion();
-        Item::ReduceMotion.activate(self)?;
+        Item::ReduceMotion.activate(self, 0., 0.)?;
         self.action(Action::Fullscreen)?;
         let edge = self.bounds();
-        Item::FullscreenCard.activate(self)?;
+        Item::FullscreenCard.activate(self, 0., 0.)?;
         checks &= self.bounds().bottom < edge.bottom && self.card_gap() == 8.;
-        Item::FullscreenCard.activate(self)?;
+        Item::FullscreenCard.activate(self, 0., 0.)?;
         checks &= self.bounds().bottom == edge.bottom && self.card_gap() == 0.;
         self.action(Action::Fullscreen)?;
         Ok(checks)
     }
+    unsafe fn save_appearance(&mut self, system: bool, dark: bool) -> Result<()> {
+        self.library.execute(
+            "INSERT INTO visual_preferences(key,value) VALUES ('look.system',?1),('look.manualDark',?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![system, dark],
+        ).map_err(spaces::database_error)?;
+        self.visual
+            .0
+            .insert(Item::SystemTheme.key().into(), i64::from(system));
+        self.visual
+            .0
+            .insert("look.manualDark".into(), i64::from(dark));
+        self.follow_windows_appearance()?;
+        self.invalidate();
+        Ok(())
+    }
     pub(crate) unsafe fn follow_windows_appearance(&mut self) -> Result<()> {
         if !self.visual.on(Item::SystemTheme) {
-            return Ok(());
+            return self.set_dark_appearance(self.visual.0.get("look.manualDark") == Some(&1));
         }
         use windows::Win32::System::Registry::*;
         let mut light = 1u32;
@@ -527,10 +745,7 @@ impl App {
             Some((&mut light as *mut u32).cast()),
             Some(&mut len),
         );
-        if status.is_ok() && self.preferences.dark != (light == 0) {
-            self.action(Action::Theme)?;
-        }
-        Ok(())
+        self.set_dark_appearance(status.is_ok() && light == 0)
     }
     pub(crate) fn top_line(&self) -> f32 {
         if self.visual.on(Item::LoadingLine)
@@ -594,7 +809,7 @@ impl App {
         .into_iter()
         .filter(|(item, _, _)| {
             self.visual.on(*item)
-                && (*item != Item::Profile || self.workspace.shelves.several_profiles)
+                && (*item != Item::Profile || self.workspace.shelves.profile_count > 1)
         })
         .map(|(_, id, icon)| (id, icon))
         .chain(self.pinned_extension_buttons())
@@ -630,7 +845,7 @@ impl App {
             }
             3 => self.visual.on(Item::Bookmarks) && self.top_door(3).is_none(),
             7 => self.workspace.on(workspace_settings::Item::Spaces),
-            27 => self.visual.on(Item::Profile) && self.workspace.shelves.several_profiles,
+            27 => self.visual.on(Item::Profile) && self.workspace.shelves.profile_count > 1,
             _ => true,
         })
         .chain(self.pinned_extension_buttons())
@@ -643,7 +858,7 @@ impl App {
     ) -> Vec<(i32, windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F)> {
         if !self.settings_open
             || self.settings_page != Page::Themes
-            || !self.settings_search.query.is_empty()
+            || self.settings_search.active()
         {
             return Vec::new();
         }
@@ -667,22 +882,16 @@ impl App {
         for (id, r) in self.theme_swatches() {
             let i = (id - 9300) as usize;
             let preview = rect(r.left + 2., r.top + 2., r.right - 2., r.bottom - 15.);
-            if i == 0 {
-                g.border(preview, 2., muted, 0.65);
-            } else if i == home::IMAGE {
-                if let Some(image) = &self.wallpaper {
-                    g.cover(&image.bitmap, preview);
-                } else {
-                    g.icon(
-                        graphics::Icon::Add,
-                        (r.left + r.right) * 0.5,
-                        preview.top + 10.,
-                        12.,
-                        muted,
-                    );
-                }
+            if let Some(sample) = self.background_sample(i) {
+                sample.paint(g, preview, muted);
             } else {
-                g.gradient(preview, self.visual.background(i))?;
+                g.icon(
+                    graphics::Icon::Upload,
+                    (r.left + r.right) * 0.5,
+                    preview.top + 10.,
+                    12.,
+                    muted,
+                );
             }
             if self.preferences.background == i || self.settings_focus == id || self.hover == id {
                 g.border(r, 4., ink, 0.85);
@@ -697,7 +906,12 @@ impl App {
         Ok(())
     }
     pub(crate) unsafe fn select_home_background(&mut self, index: usize) -> Result<()> {
-        if index < home::BACKGROUNDS.len() && (index != home::IMAGE || self.choose_wallpaper()?) {
+        if index < home::BACKGROUNDS.len()
+            && (index != home::IMAGE || self.wallpaper.is_some() || self.choose_wallpaper()?)
+        {
+            if index == 0 && self.preferences.background != 0 {
+                self.preferences.previous_background = self.preferences.background;
+            }
             self.preferences.background = index;
             self.refresh_home_theme()?;
         }
@@ -719,7 +933,6 @@ mod tests {
         let html = home::document(home::CUSTOM, &visual, false, None, "", "");
         assert!(html.contains("265deg,#123456,#abcdef"));
         assert!(html.contains("rgba(255,255,255,0.25)"));
-        assert_eq!(swap_rgb(swap_rgb(b.start)), b.start);
         Ok(())
     }
 }
