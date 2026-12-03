@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import secrets
+import sqlite3
 import tempfile
 import threading
 
@@ -114,10 +115,16 @@ def accessible_controls(window):
 
 def verify(executable):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, encrypted_site() as url:
+        store = Path(folder) / "AerisPrototype"
+        store.mkdir()
+        with sqlite3.connect(store / "library.sqlite") as db:
+            db.execute("CREATE TABLE desktop_settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL)")
+            db.executemany("INSERT INTO desktop_settings VALUES(?,?)", [("welcome_complete", 1), ("updates.schedule", 0)])
+        db.close()
         with debug_app(executable, folder, "--open-full", url) as (process, _, context):
             def article():
                 context.cookies()
-                return next((p for p in context.pages if p.url == url), None)
+                return next((p for p in context.pages if p.url == url and p.title() == 'Player test'), None)
             page = wait(article, "test page")
             frame = page.frame_locator("iframe")
             video = frame.locator("#clip")
@@ -146,12 +153,23 @@ def verify(executable):
                  "freeform video window")
             assert frame.locator("canvas[data-silune-pip-ambient]").count() == 0
             seek = controls.get_by_role("slider", name="Seek")
-            seek.hover()
-            controls.locator(".bubble.show").wait_for()
+            bubble = controls.locator(".bubble.show")
+            def hover_seek():
+                seek.hover()
+                return bubble.is_visible()
+            wait(hover_seek, "timestamp preview receives the pointer after Windows resizes the player")
             page.wait_for_timeout(150)
             assert not controls.locator("[data-pip-thumbnail]").get_attribute("src")
             native_seek, native_return = accessible_controls(player)
-            assert native_seek.CurrentMinimum == 0 and abs(native_seek.CurrentMaximum - 30) < .1
+            def range_ready():
+                return native_seek.CurrentMinimum == 0 and abs(native_seek.CurrentMaximum - 30) < .1
+            try:
+                wait(range_ready, "Windows accessibility exposes the loaded video duration")
+            except AssertionError:
+                print("UIA", native_seek.CurrentMinimum, native_seek.CurrentMaximum,
+                      "HTML", seek.evaluate("e => [e.min, e.max]"),
+                      "video", video.evaluate("v => [v.duration, v.seekable.length, v.seekable.length && v.seekable.end(0)]"))
+                raise
             assert native_return.CurrentIsEnabled and native_return.CurrentIsKeyboardFocusable
             seek.press("Home")
             seek.press("ArrowUp")
